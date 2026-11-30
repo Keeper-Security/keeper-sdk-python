@@ -306,3 +306,16 @@ def close_cached_connection(database_name: str) -> None:
         except sqlite3.Error as e:
             logger.debug('Error closing cached connection for %s: %s', database_name, e)
         del _connection_cache[database_name]
+
+
+def open_compliance_storage(config_path: str, enterprise_id: int) -> SqliteComplianceStorage:
+    """Open the compliance cache database for an enterprise.
+
+    The database lives next to the Keeper configuration file ``config_path``.
+    Call ``storage.close_connection()`` when done.
+    """
+    db_name = get_compliance_database_name(config_path, enterprise_id)
+    storage = SqliteComplianceStorage(lambda: get_cached_connection(db_name), enterprise_id)
+    storage.database_name = db_name
+    storage.close_connection = lambda: close_cached_connection(db_name)
+    return storage

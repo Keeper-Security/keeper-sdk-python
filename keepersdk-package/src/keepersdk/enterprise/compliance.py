@@ -1,5 +1,6 @@
 """Enterprise compliance report functionality for Keeper SDK."""
 
+import dataclasses
 import datetime
 import json
 import logging
@@ -864,9 +865,6 @@ class ComplianceReportGenerator:
             if folder_uid not in self._shared_folders:
                 continue
 
-            # SharedFolderTeam.teamUids is a repeated protobuf field. Older
-            # implementations treated it as a scalar teamUid, which raises
-            # AttributeError when the compliance endpoint returns team access.
             for team_uid_bytes in sf_team.teamUids:
                 team_uid = utils.base64_url_encode(team_uid_bytes)
                 self._shared_folders[folder_uid].teams.add(team_uid)
@@ -1673,3 +1671,111 @@ def get_preliminary_compliance_data(
     """
     generator = ComplianceReportGenerator(enterprise_data, auth)
     return generator.get_preliminary_records()
+
+
+ALL_USERS = '@all'
+
+COMPLIANCE_REPORT_TITLES = {
+    REPORT_TYPE_DEFAULT: 'Compliance Report',
+    REPORT_TYPE_TEAM: 'Team Access Report',
+    REPORT_TYPE_SUMMARY: 'Compliance Summary Report',
+    REPORT_TYPE_SHARED_FOLDER: 'Shared Folder Report',
+}
+
+
+@dataclass
+class ComplianceReportResult:
+    """Output of :func:`run_compliance_report`: column names, rows and a report title."""
+    headers: List[str]
+    rows: List[List[Any]]
+    title: str
+
+
+def resolve_node_id(enterprise_data: enterprise_types.IEnterpriseData, node: Optional[Any]) -> Optional[int]:
+    """Resolve a node name or ID to a node ID; ``None`` when no node is given.
+
+    An unknown name or ID resolves to the first (root) node, and an enterprise
+    without nodes to ``0``.
+    """
+    if node is None or node == '':
+        return None
+    if isinstance(node, str) and node.isdecimal():
+        node = int(node)
+    nodes = list(enterprise_data.nodes.get_all_entities())
+    if not nodes:
+        return 0
+    if isinstance(node, int):
+        if any(n.node_id == node for n in nodes):
+            return node
+    else:
+        for n in nodes:
+            if n.name and n.name == node:
+                return n.node_id
+    return nodes[0].node_id
+
+
+def run_compliance_report(
+        enterprise_data: enterprise_types.IEnterpriseData,
+        auth: keeper_auth.KeeperAuth,
+        report: str,
+        config: Optional[ComplianceReportConfig] = None,
+        *,
+        access_report_type: str = REPORT_TYPE_HISTORY,
+        patterns: Optional[Iterable[str]] = None,
+        use_regex: bool = False,
+        blank_duplicate_uids: bool = False,
+        vault_data: Optional[Any] = None,
+        compliance_storage: Optional[Any] = None,
+        progress_callback: Optional[Callable[[str], None]] = None
+) -> ComplianceReportResult:
+    """Run one compliance report and return its headers, rows and title.
+
+    ``report`` is one of ``REPORT_TYPE_DEFAULT``, ``REPORT_TYPE_TEAM``,
+    ``REPORT_TYPE_RECORD_ACCESS`` (``access_report_type`` ``'history'`` or
+    ``'vault'``), ``REPORT_TYPE_SUMMARY`` or ``REPORT_TYPE_SHARED_FOLDER``.
+
+    ``compliance_storage`` (see ``plugins.sox.compliance_storage.open_compliance_storage``)
+    caches compliance data between runs; with ``config.no_cache`` it is not used
+    for the report and is cleared afterwards. ``vault_data`` (a ``VaultData``) adds
+    decrypted shared folder names and a fallback when the compliance privilege is
+    missing. ``patterns``/``use_regex`` filter rows as ``utils.filter_report_rows``.
+    A ``config.username`` containing ``'@all'`` means every user.
+    """
+    config = config or ComplianceReportConfig()
+    if report == REPORT_TYPE_RECORD_ACCESS and config.username and ALL_USERS in config.username:
+        config = dataclasses.replace(config, username=None)
+
+    generator = ComplianceReportGenerator(
+        enterprise_data, auth, config,
+        vault_storage=vault_data.storage if vault_data is not None else None,
+        compliance_storage=None if config.no_cache else compliance_storage,
+        progress_callback=progress_callback,
+        vault_data=vault_data)
+
+    if report == REPORT_TYPE_DEFAULT:
+        rows = list(generator.generate_report_rows(report, blank_duplicate_uids=blank_duplicate_uids))
+        headers = ComplianceReportGenerator.get_headers(report, aging=config.aging)
+    elif report == REPORT_TYPE_RECORD_ACCESS:
+        rows = list(generator.generate_report_rows(report, report_type=access_report_type))
+        rows.sort(key=lambda r: (r[0] or '', r[1] if len(r) > 1 else ''))
+        headers = ComplianceReportGenerator.get_headers(report, aging=config.aging)
+    elif report in (REPORT_TYPE_TEAM, REPORT_TYPE_SUMMARY, REPORT_TYPE_SHARED_FOLDER):
+        rows = list(generator.generate_report_rows(report))
+        headers = ComplianceReportGenerator.get_headers(report, show_team_users=config.show_team_users)
+        if report == REPORT_TYPE_SUMMARY:
+            rows.append(['TOTAL'] + [sum(row[i] for row in rows if len(row) > i) for i in range(1, 5)])
+    else:
+        raise ValueError(f'Unsupported compliance report: {report}')
+
+    if config.no_cache and compliance_storage is not None:
+        compliance_storage.clear_all()
+
+    if report == REPORT_TYPE_RECORD_ACCESS:
+        title = f'Record Access Report ({access_report_type})'
+    elif report == REPORT_TYPE_SHARED_FOLDER and config.show_team_users:
+        title = '(TU) denotes a user whose membership in a team grants them access'
+    else:
+        title = COMPLIANCE_REPORT_TITLES[report]
+
+    rows = utils.filter_report_rows(rows, patterns, use_regex=use_regex)
+    return ComplianceReportResult(headers=headers, rows=rows, title=title)

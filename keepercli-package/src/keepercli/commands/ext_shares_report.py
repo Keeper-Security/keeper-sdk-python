@@ -1,14 +1,13 @@
 """External shares report command: records and shared folders shared with external users."""
 
 import argparse
-import os
 from typing import Any, List
 
 from keepersdk.enterprise import compliance
-from keepersdk.plugins.sox import compliance_storage as cs
 
 from . import base
 from . import shares
+from .compliance import get_compliance_storage
 from ..helpers import report_utils
 from ..params import KeeperParams
 from ..prompt_utils import user_choice
@@ -25,24 +24,6 @@ SHARE_TYPE_SHARED_FOLDER = 'Shared Folder'
 SHARE_TYPE_DIRECT_FILTER = 'direct'
 SHARE_TYPE_SF_FILTER = 'shared-folder'
 SHARE_TYPE_ALL_FILTER = 'all'
-
-
-def get_compliance_storage(context: KeeperParams):
-    if not context.auth or not context.auth.auth_context:
-        return None
-    enterprise_id = context.auth.auth_context.enterprise_id
-    if not enterprise_id:
-        return None
-    config_path = context.keeper_config.config_filename or os.path.expanduser('~/.keeper/config.json')
-    db_name = cs.get_compliance_database_name(config_path, enterprise_id)
-
-    def get_connection():
-        return cs.get_cached_connection(db_name)
-
-    storage = cs.SqliteComplianceStorage(get_connection, enterprise_id)
-    storage.database_name = db_name
-    storage.close_connection = lambda: cs.close_cached_connection(db_name)
-    return storage
 
 
 class ProgressSpinner:
