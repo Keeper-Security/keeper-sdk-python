@@ -101,6 +101,8 @@ def run_report(context: KeeperParams, report: str, config: compliance.Compliance
     """Run a compliance report through the SDK and print it."""
     base.require_login(context)
     base.require_enterprise_admin(context)
+    assert context.auth is not None
+    assert context.enterprise_data is not None
 
     output_format = kwargs.get('format', 'table')
     output_file = kwargs.get('output')
@@ -125,15 +127,21 @@ def run_report(context: KeeperParams, report: str, config: compliance.Compliance
     if config.node_id:
         logger.info(f'Output is limited to "{kwargs.get("node")}" node')
     headers = result.headers if output_format == 'json' else [report_utils.field_to_title(h) for h in result.headers]
-    report = report_utils.dump_report_data(
+    output = report_utils.dump_report_data(
         result.rows, headers, fmt=output_format, filename=output_file, title=result.title, **dump_options)
     if output_file:
         logger.info(f'Report saved to: {os.path.abspath(output_file)}')
-    return report
+    return output
 
 
 def common_config_options(context: KeeperParams, kwargs: dict) -> dict:
-    """ComplianceReportConfig options shared by every compliance command."""
+    """ComplianceReportConfig options shared by every compliance command.
+
+    Called first by every command, so it also checks login and admin rights.
+    """
+    base.require_login(context)
+    base.require_enterprise_admin(context)
+    assert context.enterprise_data is not None
     return dict(
         node_id=compliance.resolve_node_id(context.enterprise_data, kwargs.get('node')),
         rebuild=kwargs.get('rebuild', False),

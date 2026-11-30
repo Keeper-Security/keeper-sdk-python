@@ -380,8 +380,8 @@ def enrich_record_details(
     example without the compliance add-on or privilege).
     """
     logger = utils.get_logger()
-    unresolved = {
-        event.get('record_uid') for event in events
+    unresolved: Set[str] = {
+        str(event['record_uid']) for event in events
         if event.get('record_uid') and not event.get('record_title')
     }
     if not unresolved:
@@ -422,7 +422,7 @@ def enrich_record_details(
                     }
 
     for event in events:
-        detail = details.get(event.get('record_uid'))
+        detail = details.get(str(event.get('record_uid') or ''))
         if not detail:
             continue
         for field in RECORD_DETAIL_FIELDS:
@@ -457,8 +457,8 @@ VIRTUAL_DIMENSIONS = {
 UNLICENSED_RAW_LIMIT = 1000
 _BETWEEN_PATTERN = re.compile(r"\s*between\s+(\S*)\s+and\s+(.*)", re.IGNORECASE)
 
-_dimension_cache: Dict[str, List[Dict[str, Any]]] = {}
-_dimension_cache_username = ''
+# username -> dimension name -> dimension rows
+_dimension_cache: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
 
 
 def has_audit_reporting(enterprise_data: Any) -> bool:
@@ -475,13 +475,9 @@ def load_audit_dimension(auth: keeper_auth.KeeperAuth, dimension: str) -> Option
     ``geo_location`` and ``device_type`` are built from ``ip_address`` and
     ``keeper_version``; their rows carry ``ip_addresses`` / ``version_ids``.
     """
-    global _dimension_cache_username
-    username = auth.auth_context.username
-    if username != _dimension_cache_username:
-        _dimension_cache.clear()
-        _dimension_cache_username = username
-    if dimension in _dimension_cache:
-        return _dimension_cache[dimension]
+    user_cache = _dimension_cache.setdefault(auth.auth_context.username, {})
+    if dimension in user_cache:
+        return user_cache[dimension]
 
     dimensions: Optional[List[Dict[str, Any]]] = None
     if dimension in VIRTUAL_DIMENSIONS:
@@ -521,7 +517,7 @@ def load_audit_dimension(auth: keeper_auth.KeeperAuth, dimension: str) -> Option
         dimensions = list(DimAuditReport(auth).execute_dimension_report(dimension))
 
     if dimensions:
-        _dimension_cache[dimension] = dimensions
+        user_cache[dimension] = dimensions
     return dimensions
 
 
@@ -768,7 +764,7 @@ class AuditReportOptions:
     geo_location: Optional[str] = None
     ip_address: Optional[Any] = None
     device_type: Optional[str] = None
-    max_record_details: bool = False     # raw 'fields' reports: add record title/URL
+    max_record_details: bool = False     # raw reports: add record title/URL
     patterns: Optional[List[str]] = None  # row filter, see utils.filter_report_rows
     use_regex: bool = False
     match_all: bool = False
@@ -787,6 +783,22 @@ def _build_options_filter(auth: keeper_auth.KeeperAuth, options: AuditReportOpti
         to_username=options.to_username, record_uid=options.record_uid,
         shared_folder_uid=options.shared_folder_uid, geo_location=options.geo_location,
         ip_address=options.ip_address, device_type=options.device_type)
+
+
+REPORT_FORMATS = ('message', 'fields')
+REPORT_ORDERS = ('asc', 'desc')
+REPORT_AGGREGATES = ('occurrences', 'first_created', 'last_created')
+
+
+def _validate_options(options: AuditReportOptions) -> None:
+    if options.report_format not in REPORT_FORMATS:
+        raise AuditReportError(f'Invalid report format: {options.report_format}')
+    if options.order is not None and options.order not in REPORT_ORDERS:
+        raise AuditReportError(f'Invalid order: {options.order}')
+    aggregates = [options.aggregates] if isinstance(options.aggregates, str) else options.aggregates or []
+    invalid = [x for x in aggregates if x not in REPORT_AGGREGATES]
+    if invalid:
+        raise AuditReportError(f'Invalid aggregate(s): {", ".join(map(str, invalid))}')
 
 
 def _report_order(order: Optional[str]) -> Optional[ReportOrder]:
@@ -812,6 +824,7 @@ def generate_audit_report(
     (see :func:`enrich_record_details`). Raises :class:`AuditReportError` for invalid
     options and ``ValueError`` for invalid filter values.
     """
+    _validate_options(options)
     report_type = options.report_type
     if report_type == 'dim':
         fields, rows = _dimension_report(auth, options)
