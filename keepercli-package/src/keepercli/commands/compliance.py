@@ -2,12 +2,10 @@
 
 import argparse
 import os
-import re
-import sqlite3
 import sys
 import threading
 import time
-from typing import Any, List, Optional
+from typing import Any, Optional
 
 from keepersdk.enterprise import compliance
 from keepersdk.plugins.sox import compliance_storage as cs
@@ -61,71 +59,14 @@ class ProgressSpinner:
 
 
 def get_compliance_storage(context: KeeperParams) -> Optional[cs.SqliteComplianceStorage]:
-    """Create or get the SQLite compliance storage."""
+    """Open the compliance cache next to this CLI's configuration file."""
     if not context.auth or not context.auth.auth_context:
         return None
-    
     enterprise_id = context.auth.auth_context.enterprise_id
     if not enterprise_id:
         return None
-    
     config_path = context.keeper_config.config_filename or os.path.expanduser('~/.keeper/config.json')
-    db_name = cs.get_compliance_database_name(config_path, enterprise_id)
-    
-    def get_connection() -> sqlite3.Connection:
-        return cs.get_cached_connection(db_name)
-    
-    storage = cs.SqliteComplianceStorage(get_connection, enterprise_id)
-    storage.database_name = db_name
-    storage.close_connection = lambda: cs.close_cached_connection(db_name)
-    return storage
-
-
-def clear_compliance_storage(context: KeeperParams) -> None:
-    """Remove persisted compliance data for ``--no-cache`` runs."""
-    storage = get_compliance_storage(context)
-    if storage is None:
-        return
-    try:
-        storage.clear_all()
-    finally:
-        if storage.close_connection:
-            storage.close_connection()
-
-
-def get_node_id(enterprise_data, name: str) -> int:
-    """Resolve node ID from name or numeric ID."""
-    if isinstance(name, str) and name.isdecimal():
-        name = int(name)
-    
-    nodes = list(enterprise_data.nodes.get_all_entities())
-    if not nodes:
-        return 0
-    
-    node_ids = {n.node_id for n in nodes}
-    node_id_lookup = {n.name: n.node_id for n in nodes if n.name}
-    
-    if isinstance(name, str) and name in node_id_lookup:
-        return node_id_lookup[name]
-    elif isinstance(name, int) and name in node_ids:
-        return name
-    return nodes[0].node_id
-
-
-def filter_rows(rows: List[List[Any]], patterns: List[str], use_regex: bool = False) -> List[List[Any]]:
-    """Filter rows based on search patterns."""
-    if not patterns:
-        return rows
-    
-    filtered = []
-    for row in rows:
-        row_text = ' '.join(str(cell) for cell in row if cell is not None)
-        for pattern in patterns:
-            match = re.search(pattern, row_text, re.IGNORECASE) if use_regex else pattern.lower() in row_text.lower()
-            if match:
-                filtered.append(row)
-                break
-    return filtered
+    return cs.open_compliance_storage(config_path, enterprise_id)
 
 
 def add_common_arguments(parser: argparse.ArgumentParser):
@@ -153,6 +94,51 @@ def create_progress_callback(spinner: ProgressSpinner):
         else:
             spinner.stop()
     return callback
+
+
+def run_report(context: KeeperParams, report: str, config: compliance.ComplianceReportConfig,
+               kwargs: dict, **dump_options) -> Any:
+    """Run a compliance report through the SDK and print it."""
+    base.require_login(context)
+    base.require_enterprise_admin(context)
+
+    output_format = kwargs.get('format', 'table')
+    output_file = kwargs.get('output')
+    storage = get_compliance_storage(context)
+    spinner = ProgressSpinner()
+    spinner.start('Loading...')
+    try:
+        result = compliance.run_compliance_report(
+            context.enterprise_data, context.auth, report, config,
+            access_report_type=kwargs.get('report_type') or compliance.REPORT_TYPE_HISTORY,
+            patterns=kwargs.get('pattern'),
+            use_regex=kwargs.get('regex') is True,
+            blank_duplicate_uids=(output_format == 'table'),
+            vault_data=context.vault.vault_data if context.vault else None,
+            compliance_storage=storage,
+            progress_callback=create_progress_callback(spinner))
+    finally:
+        spinner.stop()
+        if storage is not None and storage.close_connection:
+            storage.close_connection()
+
+    if config.node_id:
+        logger.info(f'Output is limited to "{kwargs.get("node")}" node')
+    headers = result.headers if output_format == 'json' else [report_utils.field_to_title(h) for h in result.headers]
+    report = report_utils.dump_report_data(
+        result.rows, headers, fmt=output_format, filename=output_file, title=result.title, **dump_options)
+    if output_file:
+        logger.info(f'Report saved to: {os.path.abspath(output_file)}')
+    return report
+
+
+def common_config_options(context: KeeperParams, kwargs: dict) -> dict:
+    """ComplianceReportConfig options shared by every compliance command."""
+    return dict(
+        node_id=compliance.resolve_node_id(context.enterprise_data, kwargs.get('node')),
+        rebuild=kwargs.get('rebuild', False),
+        no_rebuild=kwargs.get('no_rebuild', False),
+        no_cache=kwargs.get('no_cache', False))
 
 
 class ComplianceCommand(base.GroupCommand):
@@ -205,14 +191,6 @@ class ComplianceReportCommand(base.ArgparseCommand):
                            help='include record-aging data')
     
     def execute(self, context: KeeperParams, **kwargs) -> Any:
-        base.require_login(context)
-        base.require_enterprise_admin(context)
-        
-        output_format = kwargs.get('format', 'table')
-        no_cache = kwargs.get('no_cache', False)
-        enterprise_data = context.enterprise_data
-        node_id = get_node_id(enterprise_data, kwargs['node']) if kwargs.get('node') else None
-        
         config = compliance.ComplianceReportConfig(
             username=kwargs.get('username'),
             job_title=kwargs.get('job_title'),
@@ -223,42 +201,8 @@ class ComplianceReportCommand(base.ArgparseCommand):
             deleted_items=kwargs.get('deleted_items', False),
             active_items=kwargs.get('active_items', False),
             aging=kwargs.get('aging', False),
-            node_id=node_id,
-            rebuild=kwargs.get('rebuild', False),
-            no_rebuild=kwargs.get('no_rebuild', False),
-            no_cache=no_cache
-        )
-        
-        spinner = ProgressSpinner()
-        spinner.start('Loading...')
-        try:
-            generator = compliance.ComplianceReportGenerator(
-                enterprise_data, context.auth, config,
-                vault_storage=context.vault.vault_data.storage,
-                compliance_storage=None if no_cache else get_compliance_storage(context),
-                progress_callback=create_progress_callback(spinner)
-            )
-
-            rows = list(generator.generate_report_rows('default', blank_duplicate_uids=(output_format == 'table')))
-        finally:
-            spinner.stop()
-        if no_cache:
-            clear_compliance_storage(context)
-        
-        headers = compliance.ComplianceReportGenerator.get_headers('default', aging=config.aging)
-        if output_format != 'json':
-            headers = [report_utils.field_to_title(h) for h in headers]
-        
-        if kwargs.get('pattern'):
-            rows = filter_rows(rows, kwargs['pattern'], use_regex=kwargs.get('regex'))
-        
-        if node_id:
-            logger.info(f'Output is limited to "{kwargs["node"]}" node')
-        
-        return report_utils.dump_report_data(
-            rows, headers, fmt=output_format, filename=kwargs.get('output'),
-            title='Compliance Report'
-        )
+            **common_config_options(context, kwargs))
+        return run_report(context, compliance.REPORT_TYPE_DEFAULT, config, kwargs)
 
 
 class ComplianceTeamReportCommand(base.ArgparseCommand):
@@ -285,57 +229,13 @@ class ComplianceTeamReportCommand(base.ArgparseCommand):
                            help='match folders where team members have individual access')
     
     def execute(self, context: KeeperParams, **kwargs) -> Any:
-        base.require_login(context)
-        base.require_enterprise_admin(context)
-        
-        output_format = kwargs.get('format', 'table')
-        output_file = kwargs.get('output')
-        no_cache = kwargs.get('no_cache', False)
-        show_team_users = kwargs.get('show_team_users', False)
-        enterprise_data = context.enterprise_data
-        node_id = get_node_id(enterprise_data, kwargs.get('node')) if kwargs.get('node') else None
-        
         config = compliance.ComplianceReportConfig(
             shared=True,
-            show_team_users=show_team_users,
+            show_team_users=kwargs.get('show_team_users', False),
             team=kwargs.get('team'),
             resolve_teams=kwargs.get('resolve_teams', False),
-            node_id=node_id,
-            rebuild=kwargs.get('rebuild', False),
-            no_rebuild=kwargs.get('no_rebuild', False),
-            no_cache=no_cache
-        )
-        
-        spinner = ProgressSpinner()
-        spinner.start('Loading...')
-        try:
-            generator = compliance.ComplianceReportGenerator(
-                enterprise_data, context.auth, config,
-                compliance_storage=None if no_cache else get_compliance_storage(context),
-                progress_callback=create_progress_callback(spinner),
-                vault_data=context.vault.vault_data if context.vault else None
-            )
-
-            rows = list(generator.generate_report_rows('team'))
-        finally:
-            spinner.stop()
-        if no_cache:
-            clear_compliance_storage(context)
-        
-        headers = compliance.ComplianceReportGenerator.get_headers('team', show_team_users)
-        if output_format != 'json':
-            headers = [report_utils.field_to_title(h) for h in headers]
-        
-        if kwargs.get('pattern'):
-            rows = filter_rows(rows, kwargs['pattern'], use_regex=kwargs.get('regex'))
-        
-        result = report_utils.dump_report_data(
-            rows, headers, fmt=output_format, filename=output_file, title='Team Access Report'
-        )
-        
-        if output_file:
-            logger.info(f'Report saved to: {os.path.abspath(output_file)}')
-        return result
+            **common_config_options(context, kwargs))
+        return run_report(context, compliance.REPORT_TYPE_TEAM, config, kwargs)
 
 
 class ComplianceRecordAccessReportCommand(base.ArgparseCommand):
@@ -362,61 +262,12 @@ class ComplianceRecordAccessReportCommand(base.ArgparseCommand):
                            help='include record-aging data')
     
     def execute(self, context: KeeperParams, **kwargs) -> Any:
-        base.require_login(context)
-        base.require_enterprise_admin(context)
-        
-        output_format = kwargs.get('format', 'table')
-        output_file = kwargs.get('output')
-        report_type = kwargs.get('report_type', 'history')
-        no_cache = kwargs.get('no_cache', False)
-        aging = kwargs.get('aging', False)
-        emails = kwargs.get('email', [])
-        enterprise_data = context.enterprise_data
-        node_id = get_node_id(enterprise_data, kwargs.get('node')) if kwargs.get('node') else None
-        
         config = compliance.ComplianceReportConfig(
-            username=emails if emails and '@all' not in emails else None,
-            node_id=node_id,
-            rebuild=kwargs.get('rebuild', False),
-            no_rebuild=kwargs.get('no_rebuild', False),
-            no_cache=no_cache,
-            aging=aging
-        )
-        
-        spinner = ProgressSpinner()
-        spinner.start('Loading...')
-        try:
-            generator = compliance.ComplianceReportGenerator(
-                enterprise_data, context.auth, config,
-                vault_storage=context.vault.vault_data.storage,
-                compliance_storage=None if no_cache else get_compliance_storage(context),
-                progress_callback=create_progress_callback(spinner)
-            )
-
-            rows = list(generator.generate_report_rows('record_access', report_type=report_type))
-        finally:
-            spinner.stop()
-        if no_cache:
-            clear_compliance_storage(context)
-        
-        headers = compliance.ComplianceReportGenerator.get_headers('record_access', aging=aging)
-        if output_format != 'json':
-            headers = [report_utils.field_to_title(h) for h in headers]
-        
-        if kwargs.get('pattern'):
-            rows = filter_rows(rows, kwargs['pattern'], use_regex=kwargs.get('regex'))
-        
-        rows.sort(key=lambda r: (r[0] or '', r[1] if len(r) > 1 else ''))
-        
-        result = report_utils.dump_report_data(
-            rows, headers, fmt=output_format, filename=output_file,
-            title=f'Record Access Report ({report_type})',
-            group_by=0, column_width=30, sort_by=0
-        )
-        
-        if output_file:
-            logger.info(f'Report saved to: {os.path.abspath(output_file)}')
-        return result
+            username=kwargs.get('email') or None,
+            aging=kwargs.get('aging', False),
+            **common_config_options(context, kwargs))
+        return run_report(context, compliance.REPORT_TYPE_RECORD_ACCESS, config, kwargs,
+                          group_by=0, column_width=30, sort_by=0)
 
 
 class ComplianceSummaryReportCommand(base.ArgparseCommand):
@@ -432,60 +283,8 @@ class ComplianceSummaryReportCommand(base.ArgparseCommand):
         super().__init__(parser)
     
     def execute(self, context: KeeperParams, **kwargs) -> Any:
-        base.require_login(context)
-        base.require_enterprise_admin(context)
-        
-        output_format = kwargs.get('format', 'table')
-        output_file = kwargs.get('output')
-        no_cache = kwargs.get('no_cache', False)
-        enterprise_data = context.enterprise_data
-        node_id = get_node_id(enterprise_data, kwargs.get('node')) if kwargs.get('node') else None
-        
-        config = compliance.ComplianceReportConfig(
-            node_id=node_id,
-            rebuild=kwargs.get('rebuild', False),
-            no_rebuild=kwargs.get('no_rebuild', False),
-            no_cache=no_cache
-        )
-        
-        spinner = ProgressSpinner()
-        spinner.start('Loading...')
-        try:
-            generator = compliance.ComplianceReportGenerator(
-                enterprise_data, context.auth, config,
-                compliance_storage=None if no_cache else get_compliance_storage(context),
-                progress_callback=create_progress_callback(spinner)
-            )
-
-            rows = list(generator.generate_report_rows('summary'))
-        finally:
-            spinner.stop()
-        if no_cache:
-            clear_compliance_storage(context)
-        
-        if node_id:
-            logger.info(f'Output is limited to "{node_id}" node')
-        
-        total_items = sum(row[1] for row in rows if len(row) > 1)
-        total_owned = sum(row[2] for row in rows if len(row) > 2)
-        active_owned = sum(row[3] for row in rows if len(row) > 3)
-        deleted_owned = sum(row[4] for row in rows if len(row) > 4)
-        rows.append(['TOTAL', total_items, total_owned, active_owned, deleted_owned])
-        
-        headers = compliance.ComplianceReportGenerator.get_headers('summary')
-        if output_format != 'json':
-            headers = [report_utils.field_to_title(h) for h in headers]
-        
-        if kwargs.get('pattern'):
-            rows = filter_rows(rows, kwargs['pattern'], use_regex=kwargs.get('regex'))
-        
-        result = report_utils.dump_report_data(
-            rows, headers, fmt=output_format, filename=output_file, title='Compliance Summary Report'
-        )
-        
-        if output_file:
-            logger.info(f'Report saved to: {os.path.abspath(output_file)}')
-        return result
+        config = compliance.ComplianceReportConfig(**common_config_options(context, kwargs))
+        return run_report(context, compliance.REPORT_TYPE_SUMMARY, config, kwargs)
 
 
 class ComplianceSharedFolderReportCommand(base.ArgparseCommand):
@@ -512,56 +311,10 @@ class ComplianceSharedFolderReportCommand(base.ArgparseCommand):
                            help='match folders where team members have individual access')
     
     def execute(self, context: KeeperParams, **kwargs) -> Any:
-        base.require_login(context)
-        base.require_enterprise_admin(context)
-        
-        output_format = kwargs.get('format', 'table')
-        output_file = kwargs.get('output')
-        no_cache = kwargs.get('no_cache', False)
-        show_team_users = kwargs.get('show_team_users', False)
-        enterprise_data = context.enterprise_data
-        node_id = get_node_id(enterprise_data, kwargs.get('node')) if kwargs.get('node') else None
-        
         config = compliance.ComplianceReportConfig(
             shared=True,
-            show_team_users=show_team_users,
+            show_team_users=kwargs.get('show_team_users', False),
             team=kwargs.get('team'),
             resolve_teams=kwargs.get('resolve_teams', False),
-            node_id=node_id,
-            rebuild=kwargs.get('rebuild', False),
-            no_rebuild=kwargs.get('no_rebuild', False),
-            no_cache=no_cache
-        )
-        
-        spinner = ProgressSpinner()
-        spinner.start('Loading...')
-        try:
-            generator = compliance.ComplianceReportGenerator(
-                enterprise_data, context.auth, config,
-                compliance_storage=None if no_cache else get_compliance_storage(context),
-                progress_callback=create_progress_callback(spinner)
-            )
-
-            rows = list(generator.generate_report_rows('shared_folder'))
-        finally:
-            spinner.stop()
-        if no_cache:
-            clear_compliance_storage(context)
-        
-        headers = compliance.ComplianceReportGenerator.get_headers('shared_folder')
-        if output_format != 'json':
-            headers = [report_utils.field_to_title(h) for h in headers]
-        
-        if kwargs.get('pattern'):
-            rows = filter_rows(rows, kwargs['pattern'], use_regex=kwargs.get('regex'))
-        
-        title = '(TU) denotes a user whose membership in a team grants them access' \
-                if show_team_users else 'Shared Folder Report'
-        
-        result = report_utils.dump_report_data(
-            rows, headers, fmt=output_format, filename=output_file, title=title
-        )
-        
-        if output_file:
-            logger.info(f'Report saved to: {os.path.abspath(output_file)}')
-        return result
+            **common_config_options(context, kwargs))
+        return run_report(context, compliance.REPORT_TYPE_SHARED_FOLDER, config, kwargs)

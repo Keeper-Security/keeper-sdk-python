@@ -508,15 +508,6 @@ def login():
     return keeper_auth_context, keeper_endpoint
 
 
-def get_compliance_storage(config_path: str, enterprise_id: int):
-    """Create SQLite compliance storage for caching."""
-    db_name = cs.get_compliance_database_name(config_path, enterprise_id)
-    storage = cs.SqliteComplianceStorage(lambda: cs.get_cached_connection(db_name), enterprise_id)
-    storage.database_name = db_name
-    storage.close_connection = lambda: cs.close_cached_connection(db_name)
-    return storage
-
-
 def format_value(val):
     """Format a single cell value for display."""
     if val is None:
@@ -579,7 +570,7 @@ def generate_compliance_report(keeper_auth_context: keeper_auth.KeeperAuth):
         enterprise = enterprise_loader.EnterpriseLoader(keeper_auth_context, enterprise_storage)
         
         config_path = os.path.expanduser('~/.keeper/config.json')
-        compliance_storage = get_compliance_storage(config_path, enterprise_id)
+        compliance_storage = cs.open_compliance_storage(config_path, enterprise_id)
         
         logger.info("\nLoading enterprise data...")
         
@@ -588,13 +579,12 @@ def generate_compliance_report(keeper_auth_context: keeper_auth.KeeperAuth):
                 print(f"\r{msg}", end='', flush=True)
         
         config = compliance.ComplianceReportConfig(no_rebuild=True, cache_max_age_days=1)
-        generator = compliance.ComplianceReportGenerator(
-            enterprise.enterprise_data, keeper_auth_context, config,
+        result = compliance.run_compliance_report(
+            enterprise.enterprise_data, keeper_auth_context, compliance.REPORT_TYPE_DEFAULT, config,
+            blank_duplicate_uids=True,
             compliance_storage=compliance_storage, progress_callback=progress_callback
         )
-        
-        rows = list(generator.generate_report_rows('default', blank_duplicate_uids=True))
-        headers = compliance.ComplianceReportGenerator.get_headers('default')
+        rows, headers = result.rows, result.headers
         print_report(rows, headers)
         
     except KeeperApiError as e:

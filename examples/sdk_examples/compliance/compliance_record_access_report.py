@@ -510,15 +510,6 @@ def login():
     return keeper_auth_context, keeper_endpoint
 
 
-def get_compliance_storage(config_path: str, enterprise_id: int):
-    """Create SQLite compliance storage for caching."""
-    db_name = cs.get_compliance_database_name(config_path, enterprise_id)
-    storage = cs.SqliteComplianceStorage(lambda: cs.get_cached_connection(db_name), enterprise_id)
-    storage.database_name = db_name
-    storage.close_connection = lambda: cs.close_cached_connection(db_name)
-    return storage
-
-
 def format_value(val):
     """Format a single cell value for display."""
     if val is None:
@@ -580,7 +571,7 @@ def generate_record_access_report(keeper_auth_context: keeper_auth.KeeperAuth, a
         enterprise = enterprise_loader.EnterpriseLoader(keeper_auth_context, enterprise_storage)
         
         config_path = os.path.expanduser('~/.keeper/config.json')
-        compliance_storage = get_compliance_storage(config_path, enterprise_id)
+        compliance_storage = cs.open_compliance_storage(config_path, enterprise_id)
         
         logger.info("\nLoading enterprise data...")
         
@@ -589,13 +580,12 @@ def generate_record_access_report(keeper_auth_context: keeper_auth.KeeperAuth, a
                 print(f"\r{msg}", end='', flush=True)
         
         config = compliance.ComplianceReportConfig(no_rebuild=True, cache_max_age_days=1, aging=aging)
-        generator = compliance.ComplianceReportGenerator(
-            enterprise.enterprise_data, keeper_auth_context, config,
+        result = compliance.run_compliance_report(
+            enterprise.enterprise_data, keeper_auth_context, compliance.REPORT_TYPE_RECORD_ACCESS, config,
+            access_report_type='history',
             compliance_storage=compliance_storage, progress_callback=progress_callback
         )
-        
-        rows = list(generator.generate_report_rows('record_access', report_type='history'))
-        headers = compliance.ComplianceReportGenerator.get_headers('record_access', aging=aging)
+        rows, headers = result.rows, result.headers
         col_widths = COL_WIDTHS_AGING if aging else COL_WIDTHS_DEFAULT
         print_report(rows, headers, col_widths)
         
