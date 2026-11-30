@@ -37,7 +37,6 @@ def _enterprise(addon=True):
 class _AuditTestBase(unittest.TestCase):
     def setUp(self):
         audit_report._dimension_cache.clear()
-        audit_report._dimension_cache_username = ''
         patcher = patch.object(audit_report.DimAuditReport, 'execute_dimension_report',
                                side_effect=lambda dimension: [dict(x) for x in DIMENSIONS.get(dimension, [])])
         self.dim_report = patcher.start()
@@ -46,11 +45,15 @@ class _AuditTestBase(unittest.TestCase):
 
 class DimensionTests(_AuditTestBase):
     def test_dimension_is_cached_per_user(self):
-        auth = _auth()
+        auth, other = _auth(), _auth('other@example.com')
         audit_report.load_audit_dimension(auth, 'audit_event_type')
         audit_report.load_audit_dimension(auth, 'audit_event_type')
         self.assertEqual(self.dim_report.call_count, 1)
-        audit_report.load_audit_dimension(_auth('other@example.com'), 'audit_event_type')
+        audit_report.load_audit_dimension(other, 'audit_event_type')
+        self.assertEqual(self.dim_report.call_count, 2)
+        # Alternating users keeps both caches.
+        audit_report.load_audit_dimension(auth, 'audit_event_type')
+        audit_report.load_audit_dimension(other, 'audit_event_type')
         self.assertEqual(self.dim_report.call_count, 2)
 
     def test_geo_location_groups_ip_addresses(self):
@@ -178,6 +181,13 @@ class SummaryReportTests(_AuditTestBase):
             self._summary(audit_report.AuditReportOptions(report_type='span', columns=['a'], limit=5000))
         with self.assertRaises(audit_report.AuditReportError):
             self._summary(audit_report.AuditReportOptions(report_type='span'))
+
+    def test_invalid_format_order_and_aggregate(self):
+        for options in (audit_report.AuditReportOptions(report_type='raw', report_format='xml'),
+                        audit_report.AuditReportOptions(report_type='raw', order='up'),
+                        audit_report.AuditReportOptions(report_type='span', columns=['a'], aggregates=['sum'])):
+            with self.assertRaises(audit_report.AuditReportError):
+                audit_report.generate_audit_report(_auth(), _enterprise(), options)
 
     def test_invalid_report_type(self):
         with self.assertRaises(audit_report.AuditReportError):

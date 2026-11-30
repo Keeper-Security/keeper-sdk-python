@@ -22,8 +22,8 @@ class SqliteComplianceStorage:
     def __init__(self, get_connection: Callable[[], sqlite3.Connection], enterprise_id: int, owner: str = '') -> None:
         self.get_connection = get_connection
         self.enterprise_id = enterprise_id
-        self.database_name = None
-        self.close_connection = None
+        self.database_name: Optional[str] = None
+        self.close_connection: Optional[Callable[[], None]] = None
         
         metadata_schema = sqlite_dao.TableSchema.load_schema(
             storage_types.Metadata, 'account_uid')

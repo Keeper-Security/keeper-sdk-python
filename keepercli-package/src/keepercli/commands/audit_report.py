@@ -69,6 +69,7 @@ class EnterpriseAuditReport(base.ArgparseCommand):
         base.require_enterprise_admin(context)
 
         auth = context.auth
+        assert auth is not None
         report_type = kwargs.get('report_type')
         if kwargs.get('syntax_help') is True or not report_type:
             prompt_utils.output_text(audit_report_description)
@@ -106,8 +107,9 @@ class EnterpriseAuditReport(base.ArgparseCommand):
                 auth, context.enterprise_data, options,
                 vault_data=context.vault.vault_data if context.vault else None,
                 compliance_storage=storage)
-        except audit_report.AuditReportError as e:
-            raise base.CommandError(e.message)
+        except (audit_report.AuditReportError, ValueError) as e:
+            # Invalid options or filter values.
+            raise base.CommandError(str(e))
         finally:
             if storage is not None and storage.close_connection:
                 storage.close_connection()
