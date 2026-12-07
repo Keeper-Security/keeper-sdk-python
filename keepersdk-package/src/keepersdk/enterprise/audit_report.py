@@ -380,9 +380,12 @@ def enrich_record_details(
     example without the compliance add-on or privilege).
     """
     logger = utils.get_logger()
+    # Resolve when either displayed field is absent. Some audit payloads include
+    # a title but omit the URL (or vice versa), so checking only the title loses
+    # otherwise available detail.
     unresolved: Set[str] = {
         str(event['record_uid']) for event in events
-        if event.get('record_uid') and not event.get('record_title')
+        if event.get('record_uid') and any(not event.get(field) for field in RECORD_DETAIL_FIELDS)
     }
     if not unresolved:
         return
