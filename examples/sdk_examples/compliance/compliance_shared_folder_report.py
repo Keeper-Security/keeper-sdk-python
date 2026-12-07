@@ -595,7 +595,8 @@ def generate_shared_folder_report(keeper_auth_context: keeper_auth.KeeperAuth):
             if msg:
                 print(f"\r{msg}", end='', flush=True)
         
-        config = compliance.ComplianceReportConfig(shared=True, no_rebuild=True, cache_max_age_days=1)
+        # Fetch on a first run; the SDK will use a fresh cache on later runs.
+        config = compliance.ComplianceReportConfig(shared=True)
         result = compliance.run_compliance_report(
             enterprise.enterprise_data, keeper_auth_context, compliance.REPORT_TYPE_SHARED_FOLDER, config,
             compliance_storage=compliance_storage, progress_callback=progress_callback

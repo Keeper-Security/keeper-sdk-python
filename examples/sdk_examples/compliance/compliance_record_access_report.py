@@ -579,7 +579,8 @@ def generate_record_access_report(keeper_auth_context: keeper_auth.KeeperAuth, a
             if msg:
                 print(f"\r{msg}", end='', flush=True)
         
-        config = compliance.ComplianceReportConfig(no_rebuild=True, cache_max_age_days=1, aging=aging)
+        # Fetch on a first run; the SDK will use a fresh cache on later runs.
+        config = compliance.ComplianceReportConfig(aging=aging)
         result = compliance.run_compliance_report(
             enterprise.enterprise_data, keeper_auth_context, compliance.REPORT_TYPE_RECORD_ACCESS, config,
             access_report_type='history',
