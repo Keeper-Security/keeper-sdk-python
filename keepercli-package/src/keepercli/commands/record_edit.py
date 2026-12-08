@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives.asymmetric import ed25519
 
 from keepersdk.vault import (record_types, typed_field_utils, vault_record, attachment, record_facades, one_time_share,
                              record_management, vault_online, vault_data, vault_types, vault_utils, vault_extensions, share_management_utils)
-from keepersdk import crypto, generator
+from keepersdk import crypto, generator, password_policy
 from keepersdk.enterprise import enterprise_team_management
 
 from . import base, enterprise_utils
@@ -174,7 +174,13 @@ class RecordEditMixin(typed_field_utils.TypedFieldMixin):
                 field_type = ''
         return ParsedFieldValue(field_section, field_type, field_label, value.strip())
 
-    def assign_legacy_fields(self, record: vault_record.PasswordRecord, fields: List[ParsedFieldValue]) -> None:
+    @staticmethod
+    def get_generated_password_policy(context: KeeperParams) -> Optional[dict]:
+        """Get the signed-in user's effective generated-password policy (see the SDK)."""
+        return password_policy.get_generated_password_policy(context.auth)
+
+    def assign_legacy_fields(self, record: vault_record.PasswordRecord,
+                             fields: List[ParsedFieldValue], policy: Optional[dict] = None) -> None:
         if not isinstance(record, vault_record.PasswordRecord):
             raise ValueError('Expected legacy record')
         if not isinstance(fields, list):
@@ -187,7 +193,7 @@ class RecordEditMixin(typed_field_utils.TypedFieldMixin):
             elif parsed_field.type == 'password':
                 action_params.clear()
                 if self.is_generate_value(parsed_field.value, action_params):
-                    password, gen_error = self.generate_password(action_params)
+                    password, gen_error = self.generate_password(action_params, policy=policy)
                     if gen_error:
                         self.on_warning(gen_error)
                     elif password is not None:
@@ -290,18 +296,11 @@ class RecordEditMixin(typed_field_utils.TypedFieldMixin):
             pp_opts, pp_error = generator.parse_passphrase_gen_parameters(parameters)
             if pp_error:
                 return None, pp_error
-            if policy and policy.get('passphrase-allow') is False:
+            if not password_policy.policy_allows_passphrase(policy):
                 logger.warning(
                     'Passphrase generation is disabled by enterprise policy; using random password.')
                 fallback_length = pp_opts.word_count or length
-                if isinstance(fallback_length, int):
-                    if fallback_length < 4:
-                        fallback_length = 4
-                    elif fallback_length > 200:
-                        fallback_length = 200
-                else:
-                    fallback_length = 20
-                gen = generator.KeeperPasswordGenerator(length=fallback_length)
+                gen = password_policy.create_password_generator(policy, fallback_length)
             else:
                 gen = generator.KeeperPassphraseGenerator.create_with_options(
                     policy,
@@ -326,8 +325,8 @@ class RecordEditMixin(typed_field_utils.TypedFieldMixin):
                 elif length > 200:
                     length = 200
             else:
-                length = 20
-            gen = generator.KeeperPasswordGenerator(length=length)
+                length = None
+            gen = password_policy.create_password_generator(policy, length)
         return gen.generate(), None
 
     @staticmethod
@@ -429,7 +428,8 @@ class RecordEditMixin(typed_field_utils.TypedFieldMixin):
 
         return should_rebuild
 
-    def assign_typed_fields(self, record: vault_record.TypedRecord, fields: List[ParsedFieldValue]) -> None:
+    def assign_typed_fields(self, record: vault_record.TypedRecord,
+                            fields: List[ParsedFieldValue], policy: Optional[dict] = None) -> None:
         if not isinstance(record, vault_record.TypedRecord):
             raise ValueError('Expected typed record')
         if not isinstance(fields, list):
@@ -490,7 +490,7 @@ class RecordEditMixin(typed_field_utils.TypedFieldMixin):
                 value: Any = None
                 if self.is_generate_value(parsed_field.value, action_params):
                     if record_field.type == 'password':
-                        value, gen_error = self.generate_password(action_params)
+                        value, gen_error = self.generate_password(action_params, policy=policy)
                         if gen_error:
                             self.on_warning(gen_error)
                             value = None
@@ -710,9 +710,10 @@ class RecordAddCommand(base.ArgparseCommand, RecordEditMixin):
                 record_fields.append(parsed_field)
 
         record: Union[vault_record.PasswordRecord, vault_record.TypedRecord]
+        generated_password_policy = self.get_generated_password_policy(context)
         if record_type in ('legacy', 'general'):
             record = vault_record.PasswordRecord()
-            self.assign_legacy_fields(record, record_fields)
+            self.assign_legacy_fields(record, record_fields, generated_password_policy)
         else:
             rt = context.vault.vault_data.get_record_type_by_name(record_type)
             if not rt:
@@ -730,7 +731,7 @@ class RecordAddCommand(base.ArgparseCommand, RecordEditMixin):
                 if required is True:
                     field.required = True
                 record.fields.append(field)
-            self.assign_typed_fields(record, record_fields)
+            self.assign_typed_fields(record, record_fields, generated_password_policy)
 
         record.title = title
         record.notes = self.validate_notes(kwargs.get('notes') or '')
@@ -832,8 +833,9 @@ class RecordUpdateCommand(base.ArgparseCommand, RecordEditMixin):
             else:
                 record_fields.append(parsed_field)
 
+        generated_password_policy = self.get_generated_password_policy(context)
         if isinstance(record, vault_record.PasswordRecord):
-            self.assign_legacy_fields(record, record_fields)
+            self.assign_legacy_fields(record, record_fields, generated_password_policy)
         elif isinstance(record, vault_record.TypedRecord):
             record_type = kwargs.get('record_type')
             if record_type:
@@ -842,7 +844,7 @@ class RecordUpdateCommand(base.ArgparseCommand, RecordEditMixin):
                     raise base.CommandError(f'Record type \"{record_type}\" cannot be found.')
                 record.record_type = record_type
                 self.adjust_typed_record_fields(record, rt.fields)
-            self.assign_typed_fields(record, record_fields)
+            self.assign_typed_fields(record, record_fields, generated_password_policy)
         else:
             raise base.CommandError(f'Record \"{record_name}\" can not be edited.')
 
