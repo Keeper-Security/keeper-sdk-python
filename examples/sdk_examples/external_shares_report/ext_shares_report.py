@@ -508,14 +508,6 @@ def login():
     return keeper_auth_context, keeper_endpoint
 
 
-def get_compliance_storage(config_path: str, enterprise_id: int):
-    db_name = cs.get_compliance_database_name(config_path, enterprise_id)
-    storage = cs.SqliteComplianceStorage(lambda: cs.get_cached_connection(db_name), enterprise_id)
-    storage.database_name = db_name
-    storage.close_connection = lambda: cs.close_cached_connection(db_name)
-    return storage
-
-
 def format_row(values, widths=COL_WIDTHS):
     formatted = []
     for i, val in enumerate(values):
@@ -562,7 +554,7 @@ def run_external_shares_report(
         enterprise = enterprise_loader.EnterpriseLoader(keeper_auth_context, enterprise_storage)
 
         config_path = os.path.expanduser(DEFAULT_CONFIG_PATH)
-        compliance_storage = get_compliance_storage(config_path, enterprise_id)
+        compliance_storage = cs.open_compliance_storage(config_path, enterprise_id)
 
         logger.info("Loading compliance data%s...", " (refresh)" if refresh_data else " (from cache when available)")
 

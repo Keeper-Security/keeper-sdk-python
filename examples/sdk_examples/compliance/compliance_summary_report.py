@@ -510,15 +510,6 @@ def login():
     return keeper_auth_context, keeper_endpoint
 
 
-def get_compliance_storage(config_path: str, enterprise_id: int):
-    """Create SQLite compliance storage for caching."""
-    db_name = cs.get_compliance_database_name(config_path, enterprise_id)
-    storage = cs.SqliteComplianceStorage(lambda: cs.get_cached_connection(db_name), enterprise_id)
-    storage.database_name = db_name
-    storage.close_connection = lambda: cs.close_cached_connection(db_name)
-    return storage
-
-
 def format_row(values, widths=COL_WIDTHS):
     """Format a row of values according to column widths."""
     formatted = []
@@ -540,20 +531,19 @@ def print_report(rows, headers):
     logger.info(format_row(display_headers))
     logger.info("-" * TABLE_WIDTH)
     
-    totals = [0, 0, 0, 0]
-    for row in rows:
-        for i in range(4):
-            totals[i] += row[i + 1] if len(row) > i + 1 and row[i + 1] else 0
+    # The SDK report ends with a TOTAL row.
+    user_rows, total_row = rows[:-1], rows[-1]
+    for row in user_rows:
         logger.info(format_row([str(v) if v is not None else '' for v in row]))
-    
+
     logger.info("-" * TABLE_WIDTH)
-    logger.info(format_row(['TOTAL'] + totals))
+    logger.info(format_row(total_row))
     logger.info("=" * TABLE_WIDTH)
-    logger.info(f"\nTotal Users: {len(rows)}")
-    
-    if rows:
-        avg_items = totals[0] / len(rows) if rows else 0
-        logger.info(f"Summary: {totals[0]} items, {totals[1]} owned, avg {avg_items:.1f} per user")
+    logger.info(f"\nTotal Users: {len(user_rows)}")
+
+    if user_rows:
+        avg_items = total_row[1] / len(user_rows)
+        logger.info(f"Summary: {total_row[1]} items, {total_row[2]} owned, avg {avg_items:.1f} per user")
 
 
 def generate_summary_report(keeper_auth_context: keeper_auth.KeeperAuth):
@@ -573,7 +563,7 @@ def generate_summary_report(keeper_auth_context: keeper_auth.KeeperAuth):
         enterprise = enterprise_loader.EnterpriseLoader(keeper_auth_context, enterprise_storage)
         
         config_path = os.path.expanduser('~/.keeper/config.json')
-        compliance_storage = get_compliance_storage(config_path, enterprise_id)
+        compliance_storage = cs.open_compliance_storage(config_path, enterprise_id)
         
         logger.info("\nLoading enterprise data...")
         
@@ -581,14 +571,13 @@ def generate_summary_report(keeper_auth_context: keeper_auth.KeeperAuth):
             if msg:
                 print(f"\r{msg}", end='', flush=True)
         
-        config = compliance.ComplianceReportConfig(no_rebuild=True, cache_max_age_days=1)
-        generator = compliance.ComplianceReportGenerator(
-            enterprise.enterprise_data, keeper_auth_context, config,
+        # Fetch on a first run; the SDK will use a fresh cache on later runs.
+        config = compliance.ComplianceReportConfig()
+        result = compliance.run_compliance_report(
+            enterprise.enterprise_data, keeper_auth_context, compliance.REPORT_TYPE_SUMMARY, config,
             compliance_storage=compliance_storage, progress_callback=progress_callback
         )
-        
-        rows = list(generator.generate_report_rows('summary'))
-        headers = compliance.ComplianceReportGenerator.get_headers('summary')
+        rows, headers = result.rows, result.headers
         print_report(rows, headers)
         
     except KeeperApiError as e:

@@ -4,7 +4,7 @@ import math
 import re
 import sys
 import time
-from typing import Iterator, Callable, Optional
+from typing import Any, Iterable, Iterator, Callable, List, Optional, Sequence
 from urllib.parse import urlparse
 from pathlib import Path
 from . import crypto
@@ -286,6 +286,66 @@ def tokenize_searchable_text(text: str) -> Iterator[str]:
         return (x.casefold() for x in text.split())
     else:
         return iter(())
+
+
+def _report_cell_text(value: Any) -> str:
+    if value is None:
+        return ''
+    if isinstance(value, (list, tuple, set)):
+        return ' '.join(_report_cell_text(x) for x in value)
+    return str(value)
+
+
+def _row_pattern_matcher(pattern: str, use_regex: bool) -> Callable[[Sequence[Any]], bool]:
+    """Build a case-insensitive matcher for one row filter pattern."""
+    pattern = str(pattern).strip()
+    negate = pattern.startswith('not:')
+    if negate:
+        pattern = pattern[4:]
+
+    if pattern.startswith('exact:'):
+        exact = pattern[6:].lower()
+
+        def match(row: Sequence[Any]) -> bool:
+            return any(_report_cell_text(cell).lower() == exact for cell in row)
+    else:
+        is_regex = pattern.startswith('regex:')
+        if is_regex:
+            pattern = pattern[6:]
+        compiled: Optional[re.Pattern] = None
+        if is_regex or (use_regex and not negate):
+            try:
+                compiled = re.compile(pattern, re.IGNORECASE)
+            except re.error:
+                compiled = None  # an invalid regex falls back to a substring match
+        needle = pattern.lower()
+
+        def match(row: Sequence[Any]) -> bool:
+            text = ' '.join(_report_cell_text(cell) for cell in row)
+            return bool(compiled.search(text)) if compiled is not None else needle in text.lower()
+
+    if negate:
+        return lambda row: not match(row)
+    return match
+
+
+def filter_report_rows(rows: List[List[Any]], patterns: Optional[Iterable[str]],
+                       use_regex: bool = False, match_all: bool = False) -> List[List[Any]]:
+    """Keep report rows that match search patterns (Commander-compatible).
+
+    Patterns match case-insensitively against the row text. Prefixes:
+    ``regex:<pattern>`` regular expression, ``exact:<text>`` whole-cell match,
+    ``not:<pattern>`` negation (combinable with ``regex:``/``exact:``). Plain
+    patterns are substrings, or regular expressions when *use_regex* is set.
+    An invalid regular expression falls back to a substring match. A row is kept
+    when any pattern matches, or every pattern with *match_all*.
+    """
+    patterns = [p for p in (patterns or []) if p]
+    if not patterns:
+        return rows
+    matchers = [_row_pattern_matcher(p, use_regex) for p in patterns]
+    combine = all if match_all else any
+    return [row for row in rows if combine(m(row) for m in matchers)]
 
 
 def get_default_path():
