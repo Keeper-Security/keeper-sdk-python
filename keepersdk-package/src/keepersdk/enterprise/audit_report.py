@@ -380,9 +380,6 @@ def enrich_record_details(
     example without the compliance add-on or privilege).
     """
     logger = utils.get_logger()
-    # Resolve when either displayed field is absent. Some audit payloads include
-    # a title but omit the URL (or vice versa), so checking only the title loses
-    # otherwise available detail.
     unresolved: Set[str] = {
         str(event['record_uid']) for event in events
         if event.get('record_uid') and any(not event.get(field) for field in RECORD_DETAIL_FIELDS)
@@ -408,8 +405,12 @@ def enrich_record_details(
     if unresolved and enterprise_data is not None and auth is not None:
         from . import compliance
         try:
+            # Audit events can refer to records newer than a still-fresh local
+            # compliance cache. Match the .NET audit flow: refresh compliance
+            # data before resolving any UID that the local vault could not load.
             generator = compliance.ComplianceReportGenerator(
-                enterprise_data, auth, compliance.ComplianceReportConfig(),
+                enterprise_data, auth,
+                compliance.ComplianceReportConfig(rebuild=True, cache_max_age_days=0),
                 vault_storage=vault_data.storage if vault_data is not None else None,
                 compliance_storage=compliance_storage)
             preliminary = generator.get_preliminary_records()
