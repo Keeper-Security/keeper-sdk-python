@@ -99,6 +99,9 @@ class AuthContext:
         self.sso_login_info: Optional[SsoLoginInfo] = None
         self.device_token: bytes = b''
         self.device_private_key: Optional[EllipticCurvePrivateKey] = None
+        # None means passkey availability could not be checked. A boolean is
+        # set only after the server's active-passkey list was read successfully.
+        self.passkey_login_available: Optional[bool] = None
         self.forbid_rsa: bool = False
         self.message_session_uid: bytes = b''
 
@@ -515,6 +518,11 @@ class KeeperAuth:
                     logger = utils.get_logger()
                     logger.debug('Get enterprise public key error: %s', e)
 
+            # This is best-effort: passkey activation must not make an otherwise
+            # successful login fail. The CLI uses the resulting status to cache
+            # whether it should offer passkey login on the next login.
+            sync_passkey_login_status(self)
+
 
 def load_account_summary(auth: KeeperAuth) -> AccountSummary_pb2.AccountSummaryElements:
     rq = AccountSummary_pb2.AccountSummaryRequest()
@@ -538,6 +546,37 @@ def register_data_key_for_device(auth: KeeperAuth) -> bool:
             return False
         raise kae
     return True
+
+
+def sync_passkey_login_status(auth: KeeperAuth) -> Optional[bool]:
+    """Check for active account passkeys and prepare this device for login.
+
+    Returns True when the account has an active passkey and the device data key
+    is registered, False when the account has no active passkeys, and None when
+    the check could not be completed. Errors are deliberately non-fatal because
+    this runs after a successful login.
+    """
+    auth.auth_context.passkey_login_available = None
+    try:
+        request = APIRequest_pb2.PasskeyListRequest()
+        response = auth.execute_auth_rest(
+            'authentication/passkey/get_available_keys', request,
+            response_type=APIRequest_pb2.PasskeyListResponse)
+        if response is None:
+            return None
+
+        if not response.passkeyInfo:
+            auth.auth_context.passkey_login_available = False
+            return False
+
+        # Existing registration is an idempotent success; the helper handles
+        # Keeper's device_data_key_exists response.
+        register_data_key_for_device(auth)
+        auth.auth_context.passkey_login_available = True
+        return True
+    except Exception as e:
+        utils.get_logger().debug('Sync passkey login status: %s', e)
+        return None
 
 def rename_device(auth: KeeperAuth, new_name: str):
     rq = APIRequest_pb2.DeviceUpdateRequest()

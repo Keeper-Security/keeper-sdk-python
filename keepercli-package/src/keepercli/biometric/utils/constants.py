@@ -59,7 +59,6 @@ API_RESPONSE_MESSAGES = {
 }
 
 AUTHENTICATOR_SELECTION = {
-    'authenticatorAttachment': 'platform',
     'userVerification': 'required'
 }
 

@@ -61,6 +61,11 @@ class StorageHandler(ABC):
         pass
 
     @abstractmethod
+    def store_biometric_flag(self, username: str) -> bool:
+        """Store that the account has an active passkey, without a local credential ID."""
+        pass
+
+    @abstractmethod
     def delete_biometric_flag(self, username: str) -> bool:
         """Delete biometric flag for user"""
         pass
@@ -80,6 +85,10 @@ class BasePlatformHandler(PlatformHandler):
     def get_biometric_flag(self, username: str) -> bool:
         """Get biometric flag for user"""
         return self.storage_handler.get_biometric_flag(username)
+
+    def store_biometric_flag(self, username: str) -> bool:
+        """Cache account passkey availability for the next login."""
+        return self.storage_handler.store_biometric_flag(username)
 
     def delete_biometric_flag(self, username: str) -> bool:
         """Delete biometric flag for user"""
@@ -103,9 +112,10 @@ class BasePlatformHandler(PlatformHandler):
         if 'authenticatorSelection' not in creation_options:
             creation_options['authenticatorSelection'] = {}
 
-        # Apply default authenticator selection
+        # Preserve the server's authenticator attachment. A platform-only
+        # default prevents an existing roaming passkey (for example a YubiKey)
+        # from being used on a new device.
         default_selection = {
-            'authenticatorAttachment': 'platform',
             'userVerification': 'required',
             'residentKey': 'required'
         }
