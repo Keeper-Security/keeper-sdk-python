@@ -1,4 +1,5 @@
 import getpass
+from typing import Any, Iterable, Optional
 from contextlib import contextmanager
 
 from fido2.client import Fido2Client, UserInteraction
@@ -46,3 +47,18 @@ def create_security_key_client(data_collector, devices):
         device = devices[int(selection) - 1]
     return Fido2Client(device, client_data_collector=data_collector,
                        user_interaction=SecurityKeyInteraction())
+
+
+def ensure_fido2(client) -> None:
+    """Reject U2F-only keys: passkey login needs a CTAP2 authenticator."""
+    if not any(str(version).startswith('FIDO_2') for version in client.info.versions):
+        raise Exception('Passkey login requires a FIDO2 security key, not a U2F-only key')
+
+
+def allows_security_key(allow_credentials: Optional[Iterable[Any]]) -> bool:
+    """True when the allow list is empty or names a non-internal transport (or none)."""
+    if not allow_credentials:
+        return True
+    return any(not credential.transports or
+               any(str(transport) != 'internal' for transport in credential.transports)
+               for credential in allow_credentials)

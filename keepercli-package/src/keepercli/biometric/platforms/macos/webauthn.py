@@ -222,6 +222,9 @@ class MacOSTouchIDWebAuthnClient(BaseWebAuthnClient):
                 context.invalidate()
                 raise TimeoutError("Touch ID authentication timed out")
 
+        # A success reported after cancellation must not count: another authenticator owns the result.
+        if cancel_event is not None and cancel_event.is_set():
+            raise Exception("Touch ID authentication cancelled")
         if result['error']:
             from ...utils.error_handler import BiometricErrorHandler
             raise BiometricErrorHandler.handle_authentication_error(
