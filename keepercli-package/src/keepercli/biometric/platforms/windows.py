@@ -16,10 +16,15 @@ import getpass
 from contextlib import contextmanager
 from typing import Dict, Any, Tuple, Optional
 
-from fido2.webauthn import PublicKeyCredentialCreationOptions, PublicKeyCredentialRequestOptions
+from fido2.webauthn import AuthenticatorAttachment, PublicKeyCredentialCreationOptions, PublicKeyCredentialRequestOptions
 
 from .base import StorageHandler
-from .security_key import get_security_key_devices
+from .security_key import (
+    allows_security_key,
+    create_security_key_client,
+    ensure_fido2,
+    get_security_key_devices,
+)
 from ..utils.constants import (
     ERROR_MESSAGES,
     WINDOWS_REGISTRY_PATH
@@ -147,6 +152,39 @@ class WindowsStorageHandler(StorageHandler):
             return False
 
 
+class WindowsPasskeyWebAuthnClient:
+    """Route USB FIDO2 requests to the security-key client; Windows Hello handles the rest.
+
+    Cross-platform registrations, and assertions whose allow list names a
+    non-internal transport while a key is present, go to the key. Discoverable
+    logins and internal-only credentials stay on the Windows WebAuthn client.
+    """
+
+    def __init__(self, data_collector, windows_client):
+        self.data_collector = data_collector
+        self.windows_client = windows_client
+
+    def _security_key_client(self, devices):
+        client = create_security_key_client(self.data_collector, list(devices))
+        ensure_fido2(client)
+        return client
+
+    def make_credential(self, options):
+        selection = options.authenticator_selection
+        attachment = selection.authenticator_attachment if selection else None
+        if attachment == AuthenticatorAttachment.CROSS_PLATFORM:
+            with get_security_key_devices() as devices:
+                return self._security_key_client(devices).make_credential(options)
+        return self.windows_client.make_credential(options)
+
+    def get_assertion(self, options):
+        if options.allow_credentials and allows_security_key(options.allow_credentials):
+            with get_security_key_devices() as devices:
+                if devices:
+                    return self._security_key_client(devices).get_assertion(options)
+        return self.windows_client.get_assertion(options)
+
+
 class WindowsHandler(BasePlatformHandler):
     """Windows-specific biometric handler"""
 
@@ -217,12 +255,13 @@ class WindowsHandler(BasePlatformHandler):
             return False, f"Error detecting Windows Hello: {str(e)}"
 
     def create_webauthn_client(self, data_collector):
-        """Create Windows WebAuthn client"""
+        """Create a client that routes USB FIDO2 keys and Windows Hello."""
         try:
             from fido2.client.windows import WindowsClient
-            return WindowsClient(client_data_collector=data_collector)
+            windows_client = WindowsClient(client_data_collector=data_collector)
         except ImportError:
             raise Exception('Windows Hello client not available. Install fido2[pcsc]')
+        return WindowsPasskeyWebAuthnClient(data_collector, windows_client)
 
     def handle_credential_creation(self, creation_options: Dict[str, Any]) -> Dict[str, Any]:
         """Handle Windows-specific credential creation"""

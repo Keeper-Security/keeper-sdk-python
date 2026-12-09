@@ -75,7 +75,7 @@ class MacOSPasskeyWebAuthnClient:
             return self._authenticate_with_either(options, allow_platform, devices)
 
     def _authenticate_with_either(self, options, allow_platform, devices):
-        """Race Touch ID and key touches; ask for a PIN only after selection."""
+        """Race complete assertions from Touch ID and each key; the first verified one wins."""
         timeout = options.timeout / 1000 if options.timeout else DEFAULT_BIOMETRIC_TIMEOUT
         deadline = time.monotonic() + timeout
         results = queue.Queue()
@@ -107,9 +107,16 @@ class MacOSPasskeyWebAuthnClient:
                 client = create_security_key_client(self.data_collector, [device])
                 if not any(version.startswith('FIDO_2') for version in client.info.versions):
                     raise Exception('Passkey login requires a FIDO2 security key, not a U2F-only key')
-                client.selection(event=cancelled[index])
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError('Passkey authentication timed out')
+                # Claim only after this key's assertion has verified (credential match
+                # and PIN/UV included), so a bare touch never cancels Touch ID.
+                assertion = client.get_assertion(
+                    replace(options, timeout=max(1, int(remaining * 1000))),
+                    event=cancelled[index])
                 claim(index)
-                results.put(('security_key', index, client))
+                results.put(('security_key', index, assertion))
             except Exception as error:
                 results.put(('error', index, error))
 
@@ -152,10 +159,5 @@ class MacOSPasskeyWebAuthnClient:
                         logging.debug('Passkey worker did not stop within %.1fs; abandoning it',
                                       THREAD_CLEANUP_SECONDS)
 
-        kind, value = winner
-        if kind == 'touch_id':
-            return value
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError('Passkey authentication timed out')
-        return value.get_assertion(replace(options, timeout=max(1, int(remaining * 1000))))
+        _, value = winner
+        return value
