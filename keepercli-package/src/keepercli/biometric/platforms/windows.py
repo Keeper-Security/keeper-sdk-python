@@ -16,9 +16,15 @@ import getpass
 from contextlib import contextmanager
 from typing import Dict, Any, Tuple, Optional
 
-from fido2.webauthn import PublicKeyCredentialCreationOptions, PublicKeyCredentialRequestOptions
+from fido2.webauthn import AuthenticatorAttachment, PublicKeyCredentialCreationOptions, PublicKeyCredentialRequestOptions
 
 from .base import StorageHandler
+from .security_key import (
+    allows_security_key,
+    create_security_key_client,
+    ensure_fido2,
+    get_security_key_devices,
+)
 from ..utils.constants import (
     ERROR_MESSAGES,
     WINDOWS_REGISTRY_PATH
@@ -64,8 +70,32 @@ class WindowsStorageHandler(StorageHandler):
                 winreg.CloseKey(key)
 
     def get_biometric_flag(self, username: str) -> bool:
-        """Get biometric flag from Windows registry - True if credential ID exists"""
-        return self.get_credential_id(username) is not None
+        """Get cached account flag or a legacy local credential ID."""
+        try:
+            import winreg
+            with self.registry_key() as key:
+                value, reg_type = winreg.QueryValueEx(key, username)
+                return bool(value) and reg_type in (winreg.REG_SZ, winreg.REG_DWORD)
+        except (FileNotFoundError, OSError):
+            return False
+        except Exception as e:
+            logging.warning("Failed to retrieve biometric flag for %s: %s", username, str(e))
+            BiometricErrorHandler.create_storage_error("retrieve biometric flag", "Windows registry", e)
+            return False
+
+    def store_biometric_flag(self, username: str) -> bool:
+        """Store account passkey availability without replacing a legacy credential ID."""
+        if self.get_biometric_flag(username):
+            return True
+        try:
+            import winreg
+            with self.registry_key() as key:
+                winreg.SetValueEx(key, username, 0, winreg.REG_DWORD, 1)
+            return True
+        except Exception as e:
+            logging.warning("Failed to store biometric flag for %s: %s", username, str(e))
+            BiometricErrorHandler.create_storage_error("store biometric flag", "Windows registry", e)
+            return False
 
     def delete_biometric_flag(self, username: str) -> bool:
         """Delete biometric flag from Windows registry - removes credential ID"""
@@ -122,6 +152,39 @@ class WindowsStorageHandler(StorageHandler):
             return False
 
 
+class WindowsPasskeyWebAuthnClient:
+    """Route USB FIDO2 requests to the security-key client; Windows Hello handles the rest.
+
+    Cross-platform registrations, and assertions whose allow list names a
+    non-internal transport while a key is present, go to the key. Discoverable
+    logins and internal-only credentials stay on the Windows WebAuthn client.
+    """
+
+    def __init__(self, data_collector, windows_client):
+        self.data_collector = data_collector
+        self.windows_client = windows_client
+
+    def _security_key_client(self, devices):
+        client = create_security_key_client(self.data_collector, list(devices))
+        ensure_fido2(client)
+        return client
+
+    def make_credential(self, options):
+        selection = options.authenticator_selection
+        attachment = selection.authenticator_attachment if selection else None
+        if attachment == AuthenticatorAttachment.CROSS_PLATFORM:
+            with get_security_key_devices() as devices:
+                return self._security_key_client(devices).make_credential(options)
+        return self.windows_client.make_credential(options)
+
+    def get_assertion(self, options):
+        if options.allow_credentials and allows_security_key(options.allow_credentials):
+            with get_security_key_devices() as devices:
+                if devices:
+                    return self._security_key_client(devices).get_assertion(options)
+        return self.windows_client.get_assertion(options)
+
+
 class WindowsHandler(BasePlatformHandler):
     """Windows-specific biometric handler"""
 
@@ -167,9 +230,16 @@ class WindowsHandler(BasePlatformHandler):
             return False
 
     def detect_capabilities(self) -> Tuple[bool, str]:
-        """Detect Windows Hello capabilities"""
+        """Detect Windows Hello or an attached USB FIDO2 security key."""
         if os.name != 'nt':
             return False, "Not running on Windows"
+
+        try:
+            with get_security_key_devices() as devices:
+                if devices:
+                    return True, "USB FIDO2 security key is available"
+        except Exception as e:
+            logging.debug("Security key detection failed: %s", str(e))
 
         try:
             # Run the async biometrics check
@@ -185,12 +255,13 @@ class WindowsHandler(BasePlatformHandler):
             return False, f"Error detecting Windows Hello: {str(e)}"
 
     def create_webauthn_client(self, data_collector):
-        """Create Windows WebAuthn client"""
+        """Create a client that routes USB FIDO2 keys and Windows Hello."""
         try:
             from fido2.client.windows import WindowsClient
-            return WindowsClient(client_data_collector=data_collector)
+            windows_client = WindowsClient(client_data_collector=data_collector)
         except ImportError:
             raise Exception('Windows Hello client not available. Install fido2[pcsc]')
+        return WindowsPasskeyWebAuthnClient(data_collector, windows_client)
 
     def handle_credential_creation(self, creation_options: Dict[str, Any]) -> Dict[str, Any]:
         """Handle Windows-specific credential creation"""

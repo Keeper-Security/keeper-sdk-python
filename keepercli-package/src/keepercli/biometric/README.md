@@ -1,12 +1,12 @@
 # Biometric Authentication
 
-## Secure Authentication with Platform Biometrics for Keeper Commander
+## Secure Authentication with Passkeys for Keeper Commander
 
-The Biometric Authentication module for Keeper Commander enables users to authenticate using platform-specific biometric methods such as Windows Hello and Touch ID. This module provides a secure, convenient alternative to password-based authentication while maintaining the highest security standards through FIDO2/WebAuthn protocols.
+The Biometric Authentication module for Keeper Commander enables authentication using Windows Hello, Touch ID, or a roaming FIDO2 security key such as a YubiKey. User verification (a key PIN or authenticator biometrics) is required for security-key passkeys; a touch-only U2F key is not sufficient.
 
 ### Core Functionality
 
-- **Cross-Platform Support**: Windows Hello and Touch ID integration 
+- **Authenticator Support**: Windows Hello, Touch ID, and roaming FIDO2 security keys
 - **WebAuthn Protocol**: FIDO2-compliant authentication implementation  
 - **Secure Credential Storage**: Platform-native secure storage (Windows Hello, macOS Keychain) 
 - **Device Trust Management**: Required device registration for security   
@@ -47,11 +47,29 @@ Install the required Python packages:
 pip install cbor2 pyobjc-framework-LocalAuthentication fido2
 ```
 
+For security-key use, connect a FIDO2 key with resident passkey support and
+configure its PIN or built-in biometrics. macOS security-key access uses USB
+HID; NFC, Bluetooth, and phone/QR hybrid authentication are not implemented.
+
 ---
 
 ## Usage
 
 ### Initial Setup Process
+
+#### Automatically activate an existing account passkey
+
+If the account already has an active passkey, a successful, unrestricted
+password or SSO login checks for it and prepares the current device by
+registering its device-encrypted data key. On supported platforms, Commander
+caches that passkey login is available, so the next login can offer the
+existing passkey without registering it again. A missing passkey clears stale
+local availability state; temporary check failures do not block login and are
+retried after a later successful login. Cancelling or failing passkey
+authentication continues through the regular login flow.
+
+This does not create or copy a passkey. Register a new credential only when
+the account has no existing passkey, or when adding another authenticator.
 
 #### 1. Biometric Registration
 

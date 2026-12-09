@@ -48,7 +48,7 @@ class BiometricClient:
         """Generate registration options from Keeper API"""
         try:
             rq = APIRequest_pb2.PasskeyRegistrationRequest()
-            rq.authenticatorAttachment = APIRequest_pb2.AuthenticatorAttachment.PLATFORM
+            rq.authenticatorAttachment = APIRequest_pb2.AuthenticatorAttachment.ALL_SUPPORTED
 
             rs = vault.keeper_auth.execute_auth_rest(
                 rest_endpoint=API_ENDPOINTS['generate_registration'], request=rq, response_type=APIRequest_pb2.PasskeyRegistrationResponse
@@ -139,7 +139,7 @@ class BiometricClient:
         """Generate authentication options"""
         try:
             rq = APIRequest_pb2.PasskeyAuthenticationRequest()
-            rq.authenticatorAttachment = APIRequest_pb2.AuthenticatorAttachment.PLATFORM
+            rq.authenticatorAttachment = APIRequest_pb2.AuthenticatorAttachment.ALL_SUPPORTED
             rq.clientVersion = context.auth.keeper_endpoint.client_version
             rq.username = context.auth.auth_context.username
             rq.passkeyPurpose = (APIRequest_pb2.PasskeyPurpose.PK_REAUTH
@@ -163,7 +163,7 @@ class BiometricClient:
         """Generate authentication options"""
         try:
             rq = APIRequest_pb2.PasskeyAuthenticationRequest()
-            rq.authenticatorAttachment = APIRequest_pb2.AuthenticatorAttachment.PLATFORM
+            rq.authenticatorAttachment = APIRequest_pb2.AuthenticatorAttachment.ALL_SUPPORTED
             rq.clientVersion = client_version
             rq.username = username
             rq.passkeyPurpose = (APIRequest_pb2.PasskeyPurpose.PK_REAUTH
