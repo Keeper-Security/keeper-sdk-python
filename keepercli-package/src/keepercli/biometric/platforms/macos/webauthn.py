@@ -10,7 +10,9 @@
 #
 
 import json
-from typing import Dict, Any, Tuple
+import threading
+import time
+from typing import Callable, Dict, Any, Optional, Tuple
 
 from keepersdk import utils, crypto
 from ...utils.constants import (
@@ -19,6 +21,9 @@ from ...utils.constants import (
     DEFAULT_BIOMETRIC_TIMEOUT
 )
 from ...utils.error_handler import BiometricErrorHandler
+
+# How often a pending Touch ID prompt checks for cancellation.
+TOUCH_ID_POLL_SECONDS = 0.1
 
 # WebAuthn constants
 WEBAUTHN_CHALLENGE_TYPE_CREATE = 'webauthn.create'
@@ -133,28 +138,36 @@ class MacOSTouchIDWebAuthnClient(BaseWebAuthnClient):
         except Exception as e:
             raise Exception(str(e))
 
-    def get_assertion(self, options):
-        """Get WebAuthn assertion using Touch ID"""
+    def get_assertion(self, options, event: Optional[threading.Event] = None,
+                      on_verified: Optional[Callable[[], None]] = None):
+        """Get WebAuthn assertion using Touch ID.
+
+        ``event`` cancels the pending prompt when set. ``on_verified`` runs after
+        Touch ID succeeds and before the response is built, so a racing
+        authenticator can claim the win; if it raises, the assertion is abandoned.
+        """
         try:
             self._validate_dependencies(['LocalAuthentication'])
-            
+
             timeout_ms = getattr(options, 'timeout', None)
             timeout_seconds = (timeout_ms / 1000.0) if timeout_ms else DEFAULT_BIOMETRIC_TIMEOUT
-            
+
             challenge = options.challenge
             rp_id = options.rp_id
             if not rp_id:
                 raise Exception("No RP ID found in options - server configuration error")
             private_key, credential_id_b64, credential_id_bytes = self._find_credential(options, rp_id, timeout_seconds)
-            
+
             context = self._create_auth_context()
             self._check_biometric_availability(context)
-            
+
             reason = AUTH_REASONS['login'].format(rp_id=rp_id)
-            success = self._authenticate_with_touchid(context, reason, timeout_seconds)
-            
+            success = self._authenticate_with_touchid(context, reason, timeout_seconds, cancel_event=event)
+
             if not success:
                 raise Exception(ERROR_MESSAGES['authentication_failed'])
+            if on_verified is not None:
+                on_verified()
 
             return self._create_assertion_response(
                 challenge, rp_id, credential_id_b64, credential_id_bytes, private_key
@@ -181,35 +194,40 @@ class MacOSTouchIDWebAuthnClient(BaseWebAuthnClient):
         if not can_evaluate:
             raise Exception(ERROR_MESSAGES['touchid_not_available'])
 
-    def _authenticate_with_touchid(self, context, reason: str, timeout_seconds: float = 30) -> bool:
-        """Perform Touch ID authentication with proper synchronization"""
+    def _authenticate_with_touchid(self, context, reason: str, timeout_seconds: float = 30,
+                                   cancel_event: Optional[threading.Event] = None) -> bool:
+        """Perform Touch ID authentication, returning early if cancelled or timed out."""
         import LocalAuthentication  # pylint: disable=import-error
-        import threading
-                
-        event = threading.Event()
+
+        done = threading.Event()
         result = {'success': False, 'error': None}
-        
+
         def auth_callback(success, error):
             result['success'] = bool(success)
             result['error'] = error
-            event.set()
-        
+            done.set()
+
         context.evaluatePolicy_localizedReason_reply_(
             LocalAuthentication.LAPolicyDeviceOwnerAuthenticationWithBiometrics,  # pylint: disable=no-member
             reason,
             auth_callback
         )
-        
-        # Wait for result with synchronization
-        if event.wait(timeout=timeout_seconds):
-            if result['error']:
-                from ...utils.error_handler import BiometricErrorHandler
-                raise BiometricErrorHandler.handle_authentication_error(
-                    Exception(str(result['error'])), "Touch ID"
-                )
-            return result['success']
-        else:
-            raise TimeoutError("Touch ID authentication timed out")
+
+        deadline = time.monotonic() + timeout_seconds
+        while not done.wait(timeout=min(TOUCH_ID_POLL_SECONDS, max(0.0, deadline - time.monotonic()))):
+            if cancel_event is not None and cancel_event.is_set():
+                context.invalidate()
+                raise Exception("Touch ID authentication cancelled")
+            if time.monotonic() >= deadline:
+                context.invalidate()
+                raise TimeoutError("Touch ID authentication timed out")
+
+        if result['error']:
+            from ...utils.error_handler import BiometricErrorHandler
+            raise BiometricErrorHandler.handle_authentication_error(
+                Exception(str(result['error'])), "Touch ID"
+            )
+        return result['success']
 
     def _find_credential(self, options, rp_id: str, timeout_seconds: float) -> Tuple[Any, str, bytes]:
         """Find credential using keychain manager"""

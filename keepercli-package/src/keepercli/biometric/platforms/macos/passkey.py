@@ -1,3 +1,4 @@
+import logging
 import queue
 import threading
 import time
@@ -9,6 +10,10 @@ from keepersdk import utils
 from ..security_key import get_security_key_devices, create_security_key_client
 from .webauthn import MacOSTouchIDWebAuthnClient
 from ...utils.constants import DEFAULT_BIOMETRIC_TIMEOUT
+
+# Total time allowed for losing authenticator threads to notice cancellation.
+# Threads are daemons, so one that does not stop in time is abandoned.
+THREAD_CLEANUP_SECONDS = 2.0
 
 
 class MacOSPasskeyWebAuthnClient:
@@ -93,7 +98,6 @@ class MacOSPasskeyWebAuthnClient:
             try:
                 response = self.touch_id_client.get_assertion(
                     options, event=cancelled[index], on_verified=lambda: claim(index))
-                claim(index)
                 results.put(('touch_id', index, response))
             except Exception as error:
                 results.put(('error', index, error))
@@ -111,9 +115,9 @@ class MacOSPasskeyWebAuthnClient:
 
         threads = []
         if allow_platform:
-            threads.append(threading.Thread(target=touch_id, args=(0,)))
+            threads.append(threading.Thread(target=touch_id, args=(0,), daemon=True))
         for offset, device in enumerate(devices, int(allow_platform)):
-            threads.append(threading.Thread(target=security_key, args=(offset, device)))
+            threads.append(threading.Thread(target=security_key, args=(offset, device), daemon=True))
 
         print('Use Touch ID or touch your security key to authenticate...')
         errors = []
@@ -140,9 +144,13 @@ class MacOSPasskeyWebAuthnClient:
         finally:
             for event in cancelled:
                 event.set()
+            cleanup_deadline = time.monotonic() + THREAD_CLEANUP_SECONDS
             for thread in threads:
                 if thread.ident is not None:
-                    thread.join()
+                    thread.join(timeout=max(0.0, cleanup_deadline - time.monotonic()))
+                    if thread.is_alive():
+                        logging.debug('Passkey worker did not stop within %.1fs; abandoning it',
+                                      THREAD_CLEANUP_SECONDS)
 
         kind, value = winner
         if kind == 'touch_id':
