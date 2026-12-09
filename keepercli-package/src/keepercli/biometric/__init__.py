@@ -18,6 +18,7 @@ from .commands.update_name import BiometricUpdateNameCommand
 from .client import BiometricClient
 from .platforms.detector import BiometricDetector
 from ..commands import base
+from keepersdk import utils
 
 def check_biometric_previously_used(username):
     """Check if biometric authentication was previously used for this user"""
@@ -27,6 +28,28 @@ def check_biometric_previously_used(username):
         return handler.get_biometric_flag(username)
     except Exception:
         return False
+
+
+def cache_passkey_login_availability(auth):
+    """Persist the SDK's post-login passkey status for the next CLI login.
+
+    ``None`` means the server check failed and must leave existing local state
+    untouched. A false value means the server confirmed there are no active
+    passkeys, so stale local state can be cleared.
+    """
+    status = getattr(auth.auth_context, 'passkey_login_available', None)
+    username = auth.auth_context.username
+    if status is None or not username:
+        return
+    try:
+        handler = BiometricDetector().get_platform_handler()
+        storage = handler.storage_handler
+        if status:
+            storage.store_biometric_flag(username)
+        else:
+            storage.delete_biometric_flag(username)
+    except Exception as e:
+        utils.get_logger().debug('Cache passkey login availability: %s', e)
 
 class BiometricCommand(base.GroupCommand):
     """Main biometric command group"""
@@ -48,4 +71,5 @@ __all__ = [
     'BiometricClient',
     'BiometricDetector',
     'check_biometric_previously_used',
+    'cache_passkey_login_availability',
 ]
