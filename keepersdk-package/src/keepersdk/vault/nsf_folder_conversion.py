@@ -196,6 +196,25 @@ def _role_capabilities(role: str) -> Tuple[bool, bool, bool]:
     return content, share, full
 
 
+def _role_satisfies(actual_role: str, required_role: str) -> bool:
+    actual_content, actual_share, actual_full = _role_capabilities(actual_role)
+    required_content, required_share, required_full = _role_capabilities(required_role)
+    return actual_full or (not required_full and
+                           (not required_content or actual_content) and
+                           (not required_share or actual_share))
+
+
+def _folder_access_is_satisfied(
+        accessors: List[Dict[str, object]], accessor_uid: str, access_type: str,
+        required_role: str) -> bool:
+    return any(
+        row.get('accessor_uid') == accessor_uid
+        and row.get('access_type') == access_type
+        and not row.get('denied_access')
+        and _role_satisfies(str(row.get('role', '')), required_role)
+        for row in accessors)
+
+
 def _merge_inherited_folder_role(
         accessors: List[Dict[str, object]], accessor_uid: str, access_type: str,
         classic_role: str) -> Optional[str]:
@@ -205,6 +224,8 @@ def _merge_inherited_folder_role(
                 and not row.get('denied_access')]
     if any(row.get('owner') or row.get('access_type') == 'AT_OWNER' for row in matching):
         return None
+    if not matching:
+        return classic_role
     destination_roles = [_role_capabilities(str(row.get('role', ''))) for row in matching]
     if any(full for _, _, full in destination_roles):
         return None
@@ -787,6 +808,26 @@ def convert_classic_folder_to_nsf(
             target_uid = entries_by_uid[source_uid].target_uid
             if target_uid not in actual:
                 plan.issues.append(f'Record {record_uid} is missing from folder {target_uid or source_uid}.')
+    if plan.folder_access_grants:
+        try:
+            target_uids = list(dict.fromkeys(
+                entries_by_uid[source_uid].target_uid
+                for source_uid, _, _, _, _, _ in plan.folder_access_grants
+                if entries_by_uid[source_uid].target_uid))
+            access = nsf_sharing.get_nsf_folder_access(
+                vault, target_uids, show_inherited=True, show_denied=True,
+                resolve_usernames=False)
+            rows_by_folder = {row.get('folder_uid'): row for row in access.get('results', [])}
+            for source_uid, _, accessor_uid, role, _, as_team in plan.folder_access_grants:
+                target_uid = entries_by_uid[source_uid].target_uid
+                access_row = rows_by_folder.get(target_uid)
+                accessors = access_row.get('accessors', []) if access_row and access_row.get('success') else []
+                access_type = 'AT_TEAM' if as_team else 'AT_USER'
+                if not _folder_access_is_satisfied(accessors, accessor_uid, access_type, role):
+                    plan.issues.append(
+                        f'Folder access {source_uid}/{accessor_uid} was not verified on {target_uid}.')
+        except Exception as exc:
+            plan.issues.append(f'Folder access verification: {exc}')
     if plan.record_access_grants:
         try:
             access = nsf_sharing.get_nsf_record_accesses(

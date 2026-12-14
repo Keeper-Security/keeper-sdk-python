@@ -17,6 +17,31 @@ def _folder(uid, name, parent=None, *, children=(), records=(), kind='user_folde
 
 
 class NsfFolderConversionTests(unittest.TestCase):
+    def test_viewer_grant_is_preserved_when_destination_has_no_access(self):
+        role = nsf_folder_conversion._merge_inherited_folder_role(
+            [], 'user-uid', 'AT_USER', 'viewer')
+
+        self.assertEqual(role, 'viewer')
+
+    def test_existing_viewer_access_does_not_create_redundant_grant(self):
+        role = nsf_folder_conversion._merge_inherited_folder_role(
+            [{'accessor_uid': 'user-uid', 'access_type': 'AT_USER', 'role': 'VIEWER'}],
+            'user-uid', 'AT_USER', 'viewer')
+
+        self.assertIsNone(role)
+
+    def test_folder_access_verification_requires_matching_non_denied_access(self):
+        self.assertFalse(nsf_folder_conversion._folder_access_is_satisfied(
+            [], 'user-uid', 'AT_USER', 'viewer'))
+        self.assertFalse(nsf_folder_conversion._folder_access_is_satisfied(
+            [{'accessor_uid': 'user-uid', 'access_type': 'AT_USER', 'role': 'VIEWER',
+              'denied_access': True}],
+            'user-uid', 'AT_USER', 'viewer'))
+        self.assertTrue(nsf_folder_conversion._folder_access_is_satisfied(
+            [{'accessor_uid': 'user-uid', 'access_type': 'AT_USER', 'role': 'VIEWER',
+              'inherited': True}],
+            'user-uid', 'AT_USER', 'viewer'))
+
     def test_resolve_classic_folder_by_uid_name_and_path(self):
         root = _folder('', '', children={'a'})
         a = _folder('a', 'Finance', children={'b'})
