@@ -7,6 +7,7 @@ import sys
 from typing import Optional, Any, Dict, Iterable, Tuple, Set, List
 
 from keepersdk import errors
+from keepersdk.enterprise import enterprise_types
 
 from ..helpers import report_utils
 from ..params import KeeperParams
@@ -48,6 +49,65 @@ def require_enterprise_admin(context: KeeperParams):
     """Check if the user has enterprise admin privileges. Raises CommandError if not."""
     if context.enterprise_data is None:
         raise CommandError('This command requires enterprise admin privileges. Please login with an admin account.')
+
+
+def has_enterprise_privilege(context: KeeperParams, privilege: enterprise_types.RolePrivilege) -> bool:
+    """Return whether the current user has a privilege through an assigned role.
+
+    Role assignments may be direct or inherited from a team. A privilege only
+    counts when it is enabled on one of that role's managed nodes.
+    """
+    if context is None or context.auth is None or context.enterprise_data is None:
+        return False
+
+    privilege_attributes = {
+        enterprise_types.RolePrivilege.RunSecurityReports: 'run_reports',
+        enterprise_types.RolePrivilege.RunComplianceReports: 'run_compliance_report',
+    }
+    attribute = privilege_attributes.get(privilege)
+    if not attribute:
+        return False
+
+    enterprise_data = context.enterprise_data
+    username = getattr(context.auth.auth_context, 'username', '')
+    if not username:
+        return False
+    user = next((item for item in enterprise_data.users.get_all_entities()
+                 if (item.username or '').casefold() == username.casefold()), None)
+    if user is None:
+        return False
+
+    user_id = user.enterprise_user_id
+    role_ids = {link.role_id for link in enterprise_data.role_users.get_links_by_object(user_id)}
+    team_uids = {link.team_uid for link in enterprise_data.team_users.get_links_by_object(user_id)}
+    role_ids.update(link.role_id for link in enterprise_data.role_teams.get_all_links()
+                    if link.team_uid in team_uids)
+
+    for role_id in role_ids:
+        managed_node_ids = {link.managed_node_id
+                            for link in enterprise_data.managed_nodes.get_links_by_subject(role_id)}
+        for role_privilege in enterprise_data.role_privileges.get_links_by_subject(role_id):
+            if (role_privilege.managed_node_id in managed_node_ids
+                    and getattr(role_privilege, attribute, False)):
+                return True
+    return False
+
+
+def require_report_privilege(context: KeeperParams) -> None:
+    """Require the explicit RUN_REPORTS privilege before running reports."""
+    require_enterprise_admin(context)
+    if not has_enterprise_privilege(context, enterprise_types.RolePrivilege.RunSecurityReports):
+        raise CommandError(
+            'This command requires the RUN_REPORTS privilege. Ask an enterprise administrator to grant it.')
+
+
+def require_compliance_report_privilege(context: KeeperParams) -> None:
+    """Require the explicit RUN_COMPLIANCE_REPORTS privilege before compliance reports."""
+    require_report_privilege(context)
+    if not has_enterprise_privilege(context, enterprise_types.RolePrivilege.RunComplianceReports):
+        raise CommandError(
+            'This command requires the RUN_COMPLIANCE_REPORTS privilege. '
+            'Ask an enterprise administrator to grant it.')
 
 
 class ICliCommand(abc.ABC):

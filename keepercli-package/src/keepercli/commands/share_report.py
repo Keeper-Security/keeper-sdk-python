@@ -94,7 +94,7 @@ class ShareReportCommand(base.ArgparseCommand):
         base.require_login(context)
 
         if kwargs.get('share_date'):
-            base.require_enterprise_admin(context)
+            base.require_report_privilege(context)
         
         if context.vault is None:
             raise base.CommandError('Vault is not initialized. Login to initialize vault.')

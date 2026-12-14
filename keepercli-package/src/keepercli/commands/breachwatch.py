@@ -28,7 +28,7 @@ BW_REPORT_DEFAULT_FORMAT = 'table'
 
 def _validate_breachwatch_report(context: KeeperParams) -> None:
     base.require_login(context)
-    base.require_enterprise_admin(context)
+    base.require_report_privilege(context)
     if not context.auth.auth_context.license.get('breachWatchEnabled'):
         raise base.CommandError(
             'BreachWatch is not enabled for this enterprise. '

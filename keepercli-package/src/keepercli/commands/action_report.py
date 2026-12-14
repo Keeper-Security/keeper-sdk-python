@@ -89,7 +89,7 @@ class ActionReportCommand(base.ArgparseCommand, enterprise_management.IEnterpris
     
     def execute(self, context: KeeperParams, **kwargs) -> Any:
         base.require_login(context)
-        base.require_enterprise_admin(context)
+        base.require_report_privilege(context)
         
         target_status = kwargs.get('target_user_status', 'no-logon')
         days_since = kwargs.get('days_since')

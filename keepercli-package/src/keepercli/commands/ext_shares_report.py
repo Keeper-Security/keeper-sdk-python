@@ -128,7 +128,7 @@ class ExtSharesReportCommand(base.ArgparseCommand):
 
     def execute(self, context: KeeperParams, **kwargs) -> Any:
         base.require_login(context)
-        base.require_enterprise_admin(context)
+        base.require_report_privilege(context)
 
         action = kwargs.get('action', 'none')
         share_type = kwargs.get('share_type', SHARE_TYPE_ALL_FILTER)
