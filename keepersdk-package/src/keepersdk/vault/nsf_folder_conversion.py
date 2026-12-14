@@ -94,7 +94,7 @@ def resolve_nsf_folder_reference(vault: VaultOnline, reference: Optional[str]) -
     if not vault.nsf_data:
         raise nsf_management.NsfError('NSF folder data is unavailable; sync the vault and try again.')
     direct = vault.nsf_data.get_folder(reference)
-    if direct:
+    if direct and direct.folder_uid == reference:
         return direct.folder_uid
     if '/' not in reference and '\\' not in reference:
         matches = [folder for folder in vault.nsf_data.folders()
@@ -106,6 +106,7 @@ def resolve_nsf_folder_reference(vault: VaultOnline, reference: Optional[str]) -
                 f'NSF destination "{sanitize_for_display(reference)}" is ambiguous. Specify its UID or full path.')
         raise nsf_management.NsfError(f'NSF destination "{sanitize_for_display(reference)}" was not found.')
     current_uid: Optional[str] = None
+    all_folders = list(vault.nsf_data.folders())
     for part in (x for x in reference.replace('\\', '/').split('/') if x):
         if part == '.':
             continue
@@ -114,11 +115,11 @@ def resolve_nsf_folder_reference(vault: VaultOnline, reference: Optional[str]) -
             current_uid = current.parent_uid if current else None
             continue
         current = vault.nsf_data.get_folder(current_uid) if current_uid else None
-        children = current.subfolder_uids if current else [
-            folder.folder_uid for folder in vault.nsf_data.folders()
-            if not folder.parent_uid or vault.nsf_data.get_folder(folder.parent_uid) is None]
-        matches = [vault.nsf_data.get_folder(uid) for uid in children]
-        matches = [folder for folder in matches if folder and (folder.name or '').casefold() == part.casefold()]
+        children = ([folder for folder in all_folders if folder.parent_uid == current_uid]
+                    if current else [folder for folder in all_folders
+                                     if not folder.parent_uid
+                                     or vault.nsf_data.get_folder(folder.parent_uid) is None])
+        matches = [folder for folder in children if (folder.name or '').casefold() == part.casefold()]
         if len(matches) != 1:
             raise nsf_management.NsfError(
                 f'NSF destination "{sanitize_for_display(reference)}" was not found or is ambiguous.')

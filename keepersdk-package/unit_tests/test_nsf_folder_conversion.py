@@ -1,4 +1,5 @@
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 from keepersdk.vault import nsf_folder_conversion
@@ -61,12 +62,15 @@ class NsfFolderConversionTests(unittest.TestCase):
         b = _folder('b', 'Shared')
         vault = Mock()
         vault.vault_data.folders.return_value = [a, b]
+        vault.vault_data.get_folder.side_effect = lambda _uid: None
         with self.assertRaisesRegex(nsf_management.NsfError, 'ambiguous'):
             nsf_folder_conversion.resolve_classic_folder_reference(vault, 'Shared')
 
     def test_resolve_nsf_destination_by_path_and_root(self):
-        folder_a = Mock(folder_uid='nsf-a', name='Team', parent_uid=None, subfolder_uids=['nsf-b'])
-        folder_b = Mock(folder_uid='nsf-b', name='Engineering', parent_uid='nsf-a', subfolder_uids=[])
+        folder_a = SimpleNamespace(
+            folder_uid='nsf-a', name='Team', parent_uid=None, subfolder_uids=['nsf-b'])
+        folder_b = SimpleNamespace(
+            folder_uid='nsf-b', name='Engineering', parent_uid='nsf-a', subfolder_uids=[])
         vault = Mock()
         vault.nsf_data.get_folder.side_effect = {'nsf-a': folder_a, 'nsf-b': folder_b}.get
         vault.nsf_data.folders.return_value = [folder_a, folder_b]
