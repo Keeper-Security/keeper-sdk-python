@@ -26,6 +26,15 @@ from ..params import KeeperParams
 logger = api.get_logger()
 
 
+def _record_type_for_display(record: vault_record.KeeperRecord) -> str:
+    """Return a display type for record classes that expose one."""
+    if isinstance(record, vault_record.TypedRecord):
+        return record.record_type or ''
+    if isinstance(record, vault_record.FileRecord):
+        return 'file'
+    return ''
+
+
 def _resolve_attachment_record(context: KeeperParams, identifier: str):
     """Resolve a classic or NSF record for attachment commands."""
     if context.vault is None:
@@ -1280,7 +1289,7 @@ class RecordGetCommand(base.ArgparseCommand):
                 record_uid=record_uid,
                 version=entry.version,
                 revision=entry.revision,
-                record_type=record_data.record_type or '',
+                record_type=_record_type_for_display(record_data),
                 title=record_data.title or record_uid,
                 description='',
                 flags=flags,
@@ -1415,7 +1424,7 @@ class RecordGetCommand(base.ArgparseCommand):
             if entry and record_data:
                 record = vault_record.KeeperRecordInfo(
                     record_uid=uid, version=entry.version, revision=entry.revision,
-                    record_type=record_data.record_type or '', title=record_data.title or uid,
+                    record_type=_record_type_for_display(record_data), title=record_data.title or uid,
                     description='', flags=vault_record.RecordFlags(0))
         if record is None or record_data is None:
             raise base.CommandError(f'Record "{uid}" could not be loaded.')
@@ -1651,7 +1660,7 @@ class RecordGetCommand(base.ArgparseCommand):
             if entry and record_data:
                 record = vault_record.KeeperRecordInfo(
                     record_uid=uid, version=entry.version, revision=entry.revision,
-                    record_type=record_data.record_type or '', title=record_data.title or uid,
+                    record_type=_record_type_for_display(record_data), title=record_data.title or uid,
                     description='', flags=vault_record.RecordFlags(0))
         if record is None or record_data is None:
             raise base.CommandError(f'Record "{uid}" could not be loaded.')
