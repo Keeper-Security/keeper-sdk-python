@@ -149,3 +149,15 @@ class PassphraseTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class MinimumLengthTests(unittest.TestCase):
+    def test_short_requested_length_is_raised_to_the_minimum(self):
+        for policy in (None, {}, {'lower-use': True}):
+            for requested in (1, 3, 4, 11):
+                password = _generate(policy, requested)
+                self.assertGreaterEqual(len(password), password_policy.MIN_GENERATED_PASSWORD_LENGTH)
+
+    def test_lengths_at_or_above_the_minimum_are_kept(self):
+        self.assertEqual(len(_generate(None, 12)), 12)
+        self.assertEqual(len(_generate(None, 30)), 30)

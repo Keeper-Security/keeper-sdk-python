@@ -76,3 +76,11 @@ class PolicyLookupTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def test_gen_rand_with_tiny_length_still_gives_at_least_12_characters():
+    from keepercli.commands.record_edit import RecordEditMixin
+    for params in (['rand', '3', '1', '1', '2', '1'], ['3'], ['rand', '1']):
+        password, error = RecordEditMixin.generate_password(params)
+        assert error is None
+        assert len(password) >= 12
