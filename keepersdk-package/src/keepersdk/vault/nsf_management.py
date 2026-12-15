@@ -950,23 +950,34 @@ def update_nsf_typed_record(
         raise NsfError(f'NSF record not found: {record.record_uid}')
     record.record_uid = record_uid
 
+    from . import nsf_common
+    nsf_common.require_nsf_record_permission(
+        vault, record_uid, 'can_edit', 'You do not have permission to edit this record.')
+
     record_key = _get_record_key(vault, record_uid)
     storage_row = _nsf_view(vault).storage.records.get_entity(record_uid)
     revision = storage_row.revision if storage_row else 0
 
     existing = vr.TypedRecord()
     existing.record_uid = record_uid
-    try:
-        meta = load_nsf_record_metadata(vault, record_uid)
-        existing.load_record_data({
-            'type': meta.get('type') or '',
-            'title': meta.get('title') or record_uid,
-            'notes': meta.get('notes') or '',
-            'fields': meta.get('fields') or [],
-            'custom': meta.get('custom') or [],
-        })
-    except NsfError:
-        pass
+    entry = _nsf_view(vault).get_record(record_uid)
+    existing_payload = _parse_record_payload(entry.decrypted_data if entry else None)
+    if existing_payload:
+        # Keep fileRef and script references in the old payload so the link
+        # delta below only adds or removes the links that actually changed.
+        existing.load_record_data(existing_payload)
+    else:
+        try:
+            meta = load_nsf_record_metadata(vault, record_uid)
+            existing.load_record_data({
+                'type': meta.get('type') or '',
+                'title': meta.get('title') or record_uid,
+                'notes': meta.get('notes') or '',
+                'fields': meta.get('fields') or [],
+                'custom': meta.get('custom') or [],
+            })
+        except NsfError:
+            pass
 
     data = vault_extensions.extract_typed_record_data(record, None)
     ru = record_pb2.RecordUpdate()

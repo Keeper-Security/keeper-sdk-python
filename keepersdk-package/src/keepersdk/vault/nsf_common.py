@@ -630,7 +630,7 @@ def require_nsf_record_permission(
     """Raise ValueError when the current user lacks *permission_key* on a record."""
     accessors = collect_nsf_record_accessors(vault, record_uid)
     if not accessors:
-        raise ValueError("No accessors data found for record {record_uid}")
+        raise ValueError(f"No accessors data found for record {record_uid}")
 
     account_uid_b64 = _current_user_account_uid_b64(vault)
     for accessor in accessors:
