@@ -13,7 +13,7 @@ from keepersdk.helpers.keeper_dag.constants import PAM_CONFIGURATIONS
 from keepersdk.proto.enterprise_pb2 import GetSharingAdminsRequest, GetSharingAdminsResponse
 from keepersdk.proto.router_pb2 import RouterRotationInfo
 from keepersdk.proto.pam_pb2 import PAMGenericUidRequest
-from keepersdk.vault import vault_online, vault_record, vault_types, vault_utils, share_management_utils
+from keepersdk.vault import vault_online, vault_record, vault_types, vault_utils, share_management_utils, nsf_management
 
 from ..commands.base import CommandError
 from ..params import KeeperParams
@@ -100,10 +100,10 @@ def resolve_records(pattern: str, context: KeeperParams, *, recursive: bool=Fals
         return
 
     # An NSF folder has its own in-memory view as well.  Support a folder UID
-    # here so --recursive can operate on NSF records without mixing the NSF
     # and classic folder trees.
     if context.vault.nsf_data:
-        nsf_folder = context.vault.nsf_data.get_folder(pattern)
+        nsf_folder_uid = nsf_management.resolve_nsf_folder_uid(context.vault, pattern)
+        nsf_folder = context.vault.nsf_data.get_folder(nsf_folder_uid) if nsf_folder_uid else None
         if nsf_folder:
             visited = set()
 
@@ -120,6 +120,11 @@ def resolve_records(pattern: str, context: KeeperParams, *, recursive: bool=Fals
 
             yield from walk(nsf_folder)
             return
+
+    nsf_record_uid = nsf_management.resolve_nsf_record_uid(context.vault, pattern)
+    if nsf_record_uid:
+        yield nsf_record_uid
+        return
 
     folder = context.vault.vault_data.get_folder(pattern)
     if folder:
