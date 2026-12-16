@@ -49,7 +49,7 @@ class SharedRecordsReportCommand(base.ArgparseCommand):
     def execute(self, context: KeeperParams, **kwargs) -> Any:
         """Execute the shared-records-report command."""
         base.require_login(context)
-        base.require_enterprise_admin(context)
+        base.require_report_privilege(context)
 
         if context.vault is None:
             raise base.CommandError('Vault not initialized, login to initialize vault.')

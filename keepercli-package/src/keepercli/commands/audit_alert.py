@@ -418,6 +418,7 @@ class AuditAlertHistory(base.ArgparseCommand, AuditSettingMixin):
 
     def execute(self, context: KeeperParams, **kwargs) -> Any:
         base.require_login(context)
+        base.require_report_privilege(context)
 
         alert = AuditSettingMixin.get_alert_configuration(context.auth, kwargs.get('target'))
 

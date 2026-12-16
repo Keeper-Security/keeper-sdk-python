@@ -192,7 +192,7 @@ class ComplianceReportCommand(base.ArgparseCommand):
     
     def execute(self, context: KeeperParams, **kwargs) -> Any:
         base.require_login(context)
-        base.require_enterprise_admin(context)
+        base.require_compliance_report_privilege(context)
         
         output_format = kwargs.get('format', 'table')
         no_cache = kwargs.get('no_cache', False)
@@ -264,7 +264,7 @@ class ComplianceTeamReportCommand(base.ArgparseCommand):
     
     def execute(self, context: KeeperParams, **kwargs) -> Any:
         base.require_login(context)
-        base.require_enterprise_admin(context)
+        base.require_compliance_report_privilege(context)
         
         output_format = kwargs.get('format', 'table')
         output_file = kwargs.get('output')
@@ -335,7 +335,7 @@ class ComplianceRecordAccessReportCommand(base.ArgparseCommand):
     
     def execute(self, context: KeeperParams, **kwargs) -> Any:
         base.require_login(context)
-        base.require_enterprise_admin(context)
+        base.require_compliance_report_privilege(context)
         
         output_format = kwargs.get('format', 'table')
         output_file = kwargs.get('output')
@@ -402,7 +402,7 @@ class ComplianceSummaryReportCommand(base.ArgparseCommand):
     
     def execute(self, context: KeeperParams, **kwargs) -> Any:
         base.require_login(context)
-        base.require_enterprise_admin(context)
+        base.require_compliance_report_privilege(context)
         
         output_format = kwargs.get('format', 'table')
         output_file = kwargs.get('output')
@@ -475,7 +475,7 @@ class ComplianceSharedFolderReportCommand(base.ArgparseCommand):
     
     def execute(self, context: KeeperParams, **kwargs) -> Any:
         base.require_login(context)
-        base.require_enterprise_admin(context)
+        base.require_compliance_report_privilege(context)
         
         output_format = kwargs.get('format', 'table')
         output_file = kwargs.get('output')
