@@ -93,6 +93,8 @@ class ShareReportCommand(base.ArgparseCommand):
         """Execute the share-report command."""
         base.require_login(context)
 
+        # Only --share-date needs the report privilege: it looks up share dates in enterprise
+        # audit data. Every other mode reads the user's own vault.
         if kwargs.get('share_date'):
             base.require_report_privilege(context)
         
