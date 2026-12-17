@@ -294,12 +294,12 @@ class FileUploadTask(UploadTask):
 def upload_attachments(vault: vault_online.VaultOnline,
                        record: Union[PasswordRecord, TypedRecord],
                        attachments: Sequence[UploadTask]) -> None:
-    if isinstance(record, TypedRecord) and record.record_uid:
+    if record.record_uid:
         from . import nsf_management, nsf_common
         if nsf_management.is_nsf_record(vault, record.record_uid):
-            # Check before files_add creates server-side records.  The save
-            # path checks again so callers that mutate TypedRecords directly
-            # receive the same protection.
+            # Check before any server-side upload records are created, for every
+            # record type. The save path checks again so callers that mutate
+            # records directly receive the same protection.
             nsf_common.require_nsf_record_permission(
                 vault, record.record_uid, 'can_edit',
                 'You do not have permission to edit this record.')
