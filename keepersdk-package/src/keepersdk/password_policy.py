@@ -11,7 +11,7 @@ from .authentication import keeper_auth
 POLICY_ENFORCEMENT_NAME = 'generated_password_complexity'
 DEFAULT_POLICY_DOMAIN = '_default_'
 DEFAULT_GENERATED_PASSWORD_LENGTH = 20
-MIN_GENERATED_PASSWORD_LENGTH = 12
+MIN_GENERATED_PASSWORD_LENGTH = 8
 
 
 def _policy_domains(policy: Dict[str, Any]) -> Optional[list]:
@@ -86,10 +86,19 @@ def create_password_generator(policy: Optional[Dict[str, Any]] = None,
     (at least once); other categories are allowed without a minimum. Symbols come from
     the policy's ``special`` characters. The password is at least the policy ``length``
     and long enough for all category minimums; an explicit ``length`` can only make it
-    longer. No generated password is shorter than ``MIN_GENERATED_PASSWORD_LENGTH``,
-    whatever length is requested. Without a policy the plain generator is used.
+    longer. Without a policy the plain generator is used.
+
+    Raises ``ValueError`` when an explicit ``length`` is below
+    ``MIN_GENERATED_PASSWORD_LENGTH``; no password is generated in that case.
     """
-    requested = max(length or DEFAULT_GENERATED_PASSWORD_LENGTH, MIN_GENERATED_PASSWORD_LENGTH)
+    if length is None:
+        requested = DEFAULT_GENERATED_PASSWORD_LENGTH
+    elif length < MIN_GENERATED_PASSWORD_LENGTH:
+        raise ValueError(
+            f'Password minimum length should be {MIN_GENERATED_PASSWORD_LENGTH} characters '
+            f'or more (requested {length}).')
+    else:
+        requested = length
     if not policy:
         return generator.KeeperPasswordGenerator(length=requested)
 

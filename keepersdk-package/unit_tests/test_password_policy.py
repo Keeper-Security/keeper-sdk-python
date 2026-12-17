@@ -86,7 +86,7 @@ class PasswordGeneratorTests(unittest.TestCase):
         policy = {'length': 4, 'lower-use': True, 'lower-min': 5, 'upper-use': True, 'upper-min': 5,
                   'digit-use': True, 'digit-min': 5}
         for _ in range(ITERATIONS):
-            password = _generate(policy, 4)
+            password = _generate(policy, 8)  # shorter than the 15 the category minimums need
             self.assertGreaterEqual(len(password), 15)
             self.assertGreaterEqual(_counts(password, policy)[:3], (5, 5, 5))
 
@@ -147,17 +147,22 @@ class PassphraseTests(unittest.TestCase):
         self.assertFalse(password_policy.policy_allows_passphrase({'passphrase-allow': False}))
 
 
+class MinimumLengthTests(unittest.TestCase):
+    def test_length_below_the_minimum_is_rejected_without_generating(self):
+        for policy in (None, {}, {'lower-use': True}):
+            for requested in (0, 1, 3, 7):
+                with self.assertRaises(ValueError) as raised:
+                    password_policy.create_password_generator(policy, requested)
+                self.assertIn(str(password_policy.MIN_GENERATED_PASSWORD_LENGTH), str(raised.exception))
+
+    def test_minimum_length_itself_is_allowed(self):
+        self.assertEqual(password_policy.MIN_GENERATED_PASSWORD_LENGTH, 8)
+        self.assertEqual(len(_generate(None, 8)), 8)
+
+    def test_longer_lengths_are_kept_and_no_length_uses_the_default(self):
+        self.assertEqual(len(_generate(None, 30)), 30)
+        self.assertEqual(len(_generate(None, None)), password_policy.DEFAULT_GENERATED_PASSWORD_LENGTH)
+
+
 if __name__ == '__main__':
     unittest.main()
-
-
-class MinimumLengthTests(unittest.TestCase):
-    def test_short_requested_length_is_raised_to_the_minimum(self):
-        for policy in (None, {}, {'lower-use': True}):
-            for requested in (1, 3, 4, 11):
-                password = _generate(policy, requested)
-                self.assertGreaterEqual(len(password), password_policy.MIN_GENERATED_PASSWORD_LENGTH)
-
-    def test_lengths_at_or_above_the_minimum_are_kept(self):
-        self.assertEqual(len(_generate(None, 12)), 12)
-        self.assertEqual(len(_generate(None, 30)), 30)

@@ -299,8 +299,8 @@ class RecordEditMixin(typed_field_utils.TypedFieldMixin):
             if not password_policy.policy_allows_passphrase(policy):
                 logger.warning(
                     'Passphrase generation is disabled by enterprise policy; using random password.')
-                fallback_length = pp_opts.word_count or length
-                gen = password_policy.create_password_generator(policy, fallback_length)
+                # A passphrase word count is not a password length, so use the policy/default length.
+                gen = RecordEditMixin._create_password_generator(policy, None)
             else:
                 gen = generator.KeeperPassphraseGenerator.create_with_options(
                     policy,
@@ -324,8 +324,16 @@ class RecordEditMixin(typed_field_utils.TypedFieldMixin):
                     length = 200
             else:
                 length = None
-            gen = password_policy.create_password_generator(policy, length)
+            gen = RecordEditMixin._create_password_generator(policy, length)
         return gen.generate(), None
+
+    @staticmethod
+    def _create_password_generator(policy: Optional[dict], length: Optional[int]):
+        """Build the generator; a rejected length aborts the command so no record is saved."""
+        try:
+            return password_policy.create_password_generator(policy, length)
+        except ValueError as e:
+            raise base.CommandError(str(e)) from e
 
     @staticmethod
     def generate_totp_url() -> str:
