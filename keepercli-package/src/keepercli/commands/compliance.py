@@ -99,11 +99,6 @@ def create_progress_callback(spinner: ProgressSpinner):
 def run_report(context: KeeperParams, report: str, config: compliance.ComplianceReportConfig,
                kwargs: dict, **dump_options) -> Any:
     """Run a compliance report through the SDK and print it."""
-    base.require_login(context)
-    base.require_enterprise_admin(context)
-    assert context.auth is not None
-    assert context.enterprise_data is not None
-
     output_format = kwargs.get('format', 'table')
     output_file = kwargs.get('output')
     storage = get_compliance_storage(context)
@@ -135,13 +130,7 @@ def run_report(context: KeeperParams, report: str, config: compliance.Compliance
 
 
 def common_config_options(context: KeeperParams, kwargs: dict) -> dict:
-    """ComplianceReportConfig options shared by every compliance command.
-
-    Called first by every command, so it also checks login and admin rights.
-    """
-    base.require_login(context)
-    base.require_enterprise_admin(context)
-    assert context.enterprise_data is not None
+    """ComplianceReportConfig options shared by every compliance command."""
     return dict(
         node_id=compliance.resolve_node_id(context.enterprise_data, kwargs.get('node')),
         rebuild=kwargs.get('rebuild', False),
@@ -199,6 +188,9 @@ class ComplianceReportCommand(base.ArgparseCommand):
                            help='include record-aging data')
     
     def execute(self, context: KeeperParams, **kwargs) -> Any:
+        base.require_login(context)
+        base.require_enterprise_admin(context)
+
         config = compliance.ComplianceReportConfig(
             username=kwargs.get('username'),
             job_title=kwargs.get('job_title'),
@@ -237,6 +229,9 @@ class ComplianceTeamReportCommand(base.ArgparseCommand):
                            help='match folders where team members have individual access')
     
     def execute(self, context: KeeperParams, **kwargs) -> Any:
+        base.require_login(context)
+        base.require_enterprise_admin(context)
+
         config = compliance.ComplianceReportConfig(
             shared=True,
             show_team_users=kwargs.get('show_team_users', False),
@@ -270,6 +265,9 @@ class ComplianceRecordAccessReportCommand(base.ArgparseCommand):
                            help='include record-aging data')
     
     def execute(self, context: KeeperParams, **kwargs) -> Any:
+        base.require_login(context)
+        base.require_enterprise_admin(context)
+
         config = compliance.ComplianceReportConfig(
             username=kwargs.get('email') or None,
             aging=kwargs.get('aging', False),
@@ -291,6 +289,9 @@ class ComplianceSummaryReportCommand(base.ArgparseCommand):
         super().__init__(parser)
     
     def execute(self, context: KeeperParams, **kwargs) -> Any:
+        base.require_login(context)
+        base.require_enterprise_admin(context)
+
         config = compliance.ComplianceReportConfig(**common_config_options(context, kwargs))
         return run_report(context, compliance.REPORT_TYPE_SUMMARY, config, kwargs)
 
@@ -319,6 +320,9 @@ class ComplianceSharedFolderReportCommand(base.ArgparseCommand):
                            help='match folders where team members have individual access')
     
     def execute(self, context: KeeperParams, **kwargs) -> Any:
+        base.require_login(context)
+        base.require_enterprise_admin(context)
+
         config = compliance.ComplianceReportConfig(
             shared=True,
             show_team_users=kwargs.get('show_team_users', False),

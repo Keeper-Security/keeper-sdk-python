@@ -69,7 +69,6 @@ class EnterpriseAuditReport(base.ArgparseCommand):
         base.require_enterprise_admin(context)
 
         auth = context.auth
-        assert auth is not None
         report_type = kwargs.get('report_type')
         if kwargs.get('syntax_help') is True or not report_type:
             prompt_utils.output_text(audit_report_description)
