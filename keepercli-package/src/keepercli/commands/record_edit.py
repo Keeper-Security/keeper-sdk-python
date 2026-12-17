@@ -12,7 +12,8 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
 from keepersdk.vault import (record_types, typed_field_utils, vault_record, attachment, record_facades, one_time_share,
-                             record_management, vault_online, vault_data, vault_types, vault_utils, vault_extensions, share_management_utils)
+                             record_management, vault_online, vault_data, vault_types, vault_utils, vault_extensions, share_management_utils,
+                             nsf_management)
 from keepersdk import crypto, generator
 from keepersdk.enterprise import enterprise_team_management
 
@@ -23,6 +24,35 @@ from ..params import KeeperParams
 
 
 logger = api.get_logger()
+
+
+def _record_type_for_display(record: vault_record.KeeperRecord) -> str:
+    """Return a display type for record classes that expose one."""
+    if isinstance(record, vault_record.TypedRecord):
+        return record.record_type or ''
+    if isinstance(record, vault_record.FileRecord):
+        return 'file'
+    return ''
+
+
+def _resolve_attachment_record(context: KeeperParams, identifier: str):
+    """Resolve a classic or NSF record for attachment commands."""
+    if context.vault is None:
+        raise base.CommandError('Vault is not initialized. Login to initialize the vault.')
+
+    record_info = record_utils.try_resolve_single_record(identifier, context)
+    if record_info:
+        record = context.vault.vault_data.load_record(record_info.record_uid)
+        if isinstance(record, (vault_record.PasswordRecord, vault_record.TypedRecord)):
+            return record_info.record_uid, record
+
+    record_uid = nsf_management.resolve_nsf_record_uid(context.vault, identifier)
+    if record_uid:
+        record = attachment.load_nsf_record(context.vault, record_uid)
+        if isinstance(record, (vault_record.TypedRecord, vault_record.FileRecord)):
+            return record_uid, record
+
+    raise base.CommandError(f'Record "{identifier}" not found or cannot be used for attachments.')
 
 
 @dataclasses.dataclass(frozen=True)
@@ -624,13 +654,15 @@ class RecordEditMixin(typed_field_utils.TypedFieldMixin):
                 if stop_on_error:
                     break
 
-    def delete_attachments(self, vault: vault_data.VaultData,
+    def delete_attachments(self, vault: vault_online.VaultOnline,
                            record: Union[vault_record.PasswordRecord, vault_record.TypedRecord],
                            file_names: List[str]) -> None:
         if isinstance(record, vault_record.PasswordRecord) and record.attachments:
             for file_name in file_names:
+                file_name_l = file_name.lower()
                 indexes = [i for i, x in enumerate(record.attachments or [])
-                           if x.id == file_name or file_name.lower() in (x.name.lower(), x.title.lower())]
+                           if x.id == file_name or file_name_l in
+                           ((x.name or '').lower(), (x.title or '').lower())]
                 if len(indexes) > 1:
                     self.on_warning(
                         f'There are multiple file attachments with name \"{file_name}\". Use attachment ID.')
@@ -641,13 +673,16 @@ class RecordEditMixin(typed_field_utils.TypedFieldMixin):
             facade.record = record
             for file_name in file_names:
                 index = next((i for i, x in enumerate(facade.file_ref) if x == file_name), -1)
-                if index > 0:
-                    facade.file_ref.pop(index)
+                if index >= 0:
+                    removed_uid = facade.file_ref.pop(index)
+                    if record.linked_keys:
+                        record.linked_keys.pop(removed_uid, None)
                 else:
                     file_uids = []
                     f_name = file_name.lower()
                     for file_uid in facade.file_ref:
-                        file = vault.load_record(file_uid)
+                        file = vault.vault_data.load_record(file_uid) or \
+                            attachment.load_nsf_record(vault, file_uid)
                         if isinstance(file, vault_record.FileRecord):
                             if f_name in (file.file_name.lower(), file.title.lower()):
                                 file_uids.append(file_uid)
@@ -656,6 +691,8 @@ class RecordEditMixin(typed_field_utils.TypedFieldMixin):
                             f'There are multiple file attachments with name \"{file_name}\". Use attachment ID.')
                     elif len(file_uids) == 1:
                         facade.file_ref.remove(file_uids[0])
+                        if record.linked_keys:
+                            record.linked_keys.pop(file_uids[0], None)
 
 
 class RecordAddCommand(base.ArgparseCommand, RecordEditMixin):
@@ -795,11 +832,8 @@ class RecordUpdateCommand(base.ArgparseCommand, RecordEditMixin):
         record_name = kwargs.get('record')
         if not record_name:
             raise base.CommandError('Record parameter is required.')
-        record_info = record_utils.try_resolve_single_record(record_name, context)
-        if not record_info:
-            raise base.CommandError( f'Record \"{record_name}\" not found.')
+        record_uid, record = _resolve_attachment_record(context, record_name)
 
-        record = context.vault.vault_data.load_record(record_info.record_uid)
         if not isinstance(record, (vault_record.PasswordRecord, vault_record.TypedRecord)):
             raise base.CommandError(f'Record \"{record_name}\" can not be edited.')
 
@@ -856,7 +890,7 @@ class RecordUpdateCommand(base.ArgparseCommand, RecordEditMixin):
 
         if len(rm_attachments) > 0:
             names = [x.label for x in rm_attachments if x.label]
-            self.delete_attachments(context.vault.vault_data, record, names)
+            self.delete_attachments(context.vault, record, names)
             if len(self.warnings) > 0:
                 for warning in self.warnings:
                     logger.warning(warning)
@@ -889,9 +923,7 @@ class RecordDeleteAttachmentCommand(base.ArgparseCommand):
         record_name = kwargs.get('record')
         if not record_name:
             raise base.CommandError('Record parameter is required.')
-        record_info = record_utils.try_resolve_single_record(record_name, context)
-        if not record_info:
-            raise base.CommandError( f'Record \"{record_name}\" not found.')
+        record_uid, record = _resolve_attachment_record(context, record_name)
 
         names = kwargs.get('name')
         if names is None:
@@ -899,7 +931,6 @@ class RecordDeleteAttachmentCommand(base.ArgparseCommand):
         if isinstance(names, str):
             names = [names]
 
-        record = context.vault.vault_data.load_record(record_info.record_uid)
         if not isinstance(record, (vault_record.PasswordRecord, vault_record.TypedRecord)):
             raise base.CommandError(f'Record \"{record_name}\" can not be edited.')
 
@@ -924,11 +955,12 @@ class RecordDeleteAttachmentCommand(base.ArgparseCommand):
                         if file_uid == name:
                             deleted_files.add(file_uid)
                         else:
-                            file_record = context.vault.vault_data.load_record(file_uid)
+                            file_record = (context.vault.vault_data.load_record(file_uid)
+                                           or attachment.load_nsf_record(context.vault, file_uid))
                             if isinstance(file_record, vault_record.FileRecord):
-                                if file_record.title.lower() == name.lower():
+                                if (file_record.title or '').lower() == name.lower():
                                     deleted_files.add(file_uid)
-                                elif file_record.file_name.lower() == name.lower():
+                                elif (file_record.file_name or '').lower() == name.lower():
                                     deleted_files.add(file_uid)
                 if len(deleted_files) > 0:
                     typed_field.value = [x for x in typed_field.value if x not in deleted_files]
@@ -936,6 +968,10 @@ class RecordDeleteAttachmentCommand(base.ArgparseCommand):
         if len(deleted_files) == 0:
             logger.info('Attachment(s) not found')
             return
+
+        if isinstance(record, vault_record.TypedRecord) and record.linked_keys:
+            for file_uid in deleted_files:
+                record.linked_keys.pop(file_uid, None)
 
         record_management.update_record(context.vault, record)
 
@@ -992,6 +1028,19 @@ class RecordDownloadAttachmentCommand(base.ArgparseCommand):
                     subfolder_path = vault_utils.get_folder_path(context.vault.vault_data, folder.folder_uid, os.sep)
                     subfolder_path = ''.join(x for x in subfolder_path if x.isalnum() or x == os.sep)
                     subfolder_path = subfolder_path.replace(2*os.sep, os.sep)
+                elif context.vault.nsf_data:
+                    nsf_view = context.vault.nsf_data
+                    parent = next((f for f in nsf_view.folders() if record_uid in f.record_uids), None)
+                    parts = []
+                    seen = set()
+                    while parent and parent.folder_uid not in seen:
+                        seen.add(parent.folder_uid)
+                        if parent.name:
+                            parts.append(parent.name)
+                        parent = nsf_view.get_folder(parent.parent_uid) if parent.parent_uid else None
+                    if parts:
+                        subfolder_path = os.path.join(*reversed(parts))
+                        subfolder_path = ''.join(x for x in subfolder_path if x.isalnum() or x in (os.sep, '-', '_', ' '))
             if subfolder_path:
                 subfolder_path = os.path.join(output_dir, subfolder_path)
                 if not os.path.isdir(subfolder_path):
@@ -1001,9 +1050,11 @@ class RecordDownloadAttachmentCommand(base.ArgparseCommand):
 
             title = ''
             if record_title:
-                record = context.vault.vault_data.load_record(record_uid)
-                title = record.title
-                title = ''.join(x for x in title if x.isalnum() or x.isspace())
+                record = (context.vault.vault_data.load_record(record_uid)
+                          or attachment.load_nsf_record(context.vault, record_uid))
+                if record:
+                    title = record.title
+                    title = ''.join(x for x in title if x.isalnum() or x.isspace())
 
             for atta in attachments:
                 file_name = atta.title
@@ -1033,9 +1084,7 @@ class RecordUploadAttachmentCommand(base.ArgparseCommand):
         if not record_name:
             raise base.CommandError('Record parameter is required.')
 
-        record_info = record_utils.try_resolve_single_record(record_name, context)
-        if not record_info:
-            raise base.CommandError( f'Record \"{record_name}\" not found.')
+        record_uid, record = _resolve_attachment_record(context, record_name)
 
         upload_tasks = []
         files = kwargs.get('file')
@@ -1050,7 +1099,6 @@ class RecordUploadAttachmentCommand(base.ArgparseCommand):
         if len(upload_tasks) == 0:
             raise base.CommandError('No files to upload')
 
-        record = context.vault.vault_data.load_record(record_info.record_uid)
         if not isinstance(record, (vault_record.PasswordRecord, vault_record.TypedRecord)):
             raise base.CommandError(f'Record \"{record_name}\" can not be edited.')
 
@@ -1224,7 +1272,28 @@ class RecordGetCommand(base.ArgparseCommand):
             return record
         if record_utils.is_record_uid(uid_or_title):
             share_management_utils.try_load_record_on_demand(vault, uid_or_title)
-            return vault.vault_data.get_record(uid_or_title)
+            record = vault.vault_data.get_record(uid_or_title)
+            if record:
+                return record
+
+        record_uid = nsf_management.resolve_nsf_record_uid(vault, uid_or_title)
+        entry = vault.nsf_data.get_record(record_uid) if record_uid and vault.nsf_data else None
+        record_data = attachment.load_nsf_record(vault, record_uid) if record_uid else None
+        if entry and record_data:
+            flags = vault_record.RecordFlags(0)
+            if isinstance(record_data, vault_record.TypedRecord):
+                file_ref = record_data.get_typed_field('fileRef')
+                if file_ref and file_ref.value:
+                    flags |= vault_record.RecordFlags.HasAttachments
+            return vault_record.KeeperRecordInfo(
+                record_uid=record_uid,
+                version=entry.version,
+                revision=entry.revision,
+                record_type=_record_type_for_display(record_data),
+                title=record_data.title or record_uid,
+                description='',
+                flags=flags,
+            )
         return None
 
     def _find_shared_folder(self, vault: vault_online.VaultOnline, uid_or_title: str):
@@ -1349,10 +1418,23 @@ class RecordGetCommand(base.ArgparseCommand):
         """Display record information in JSON format."""
         record = vault.vault_data.get_record(record_uid=uid)
         record_data = vault.vault_data.load_record(record_uid=uid)
+        if record is None or record_data is None:
+            record_data = attachment.load_nsf_record(vault, uid)
+            entry = vault.nsf_data.get_record(uid) if vault.nsf_data else None
+            if entry and record_data:
+                record = vault_record.KeeperRecordInfo(
+                    record_uid=uid, version=entry.version, revision=entry.revision,
+                    record_type=_record_type_for_display(record_data), title=record_data.title or uid,
+                    description='', flags=vault_record.RecordFlags(0))
+        if record is None or record_data is None:
+            raise base.CommandError(f'Record "{uid}" could not be loaded.')
         
         output = self._build_record_json_output(record, record_data, uid, unmask)
         
-        self._add_share_info_to_json(vault, uid, output)
+        if vault.vault_data.get_record(uid):
+            self._add_share_info_to_json(vault, uid, output)
+        if isinstance(record_data, vault_record.TypedRecord):
+            self._add_nsf_attachment_json(vault, record_data, output)
         
         logger.info(json.dumps(output, indent=2))
 
@@ -1439,6 +1521,31 @@ class RecordGetCommand(base.ArgparseCommand):
         output['Name:'] = record_data.file_name
         output['MIME Type:'] = record_data.mime_type
         output['Size:'] = record_data.size
+
+    @staticmethod
+    def _nsf_attachment_records(vault: vault_online.VaultOnline, record: vault_record.TypedRecord):
+        file_ref = record.get_typed_field('fileRef')
+        if not file_ref or not isinstance(file_ref.value, list):
+            return []
+        result = []
+        for file_uid in file_ref.value:
+            file_record = (vault.vault_data.load_record(file_uid)
+                           or attachment.load_nsf_record(vault, file_uid))
+            if isinstance(file_record, vault_record.FileRecord):
+                result.append((file_uid, file_record))
+        return result
+
+    def _add_nsf_attachment_json(
+            self, vault: vault_online.VaultOnline, record: vault_record.TypedRecord, output: Dict) -> None:
+        files = self._nsf_attachment_records(vault, record)
+        if files:
+            output['Attachments:'] = [{
+                'ID': uid,
+                'Title': file_record.title or file_record.file_name,
+                'Name': file_record.file_name,
+                'MIME Type': file_record.mime_type,
+                'Size': file_record.size,
+            } for uid, file_record in files]
 
     def _add_share_info_to_json(self, vault: vault_online.VaultOnline, uid: str, output: Dict):
         """Add share information to JSON output."""
@@ -1546,6 +1653,17 @@ class RecordGetCommand(base.ArgparseCommand):
         """Display record information in detailed format."""
         record = vault.vault_data.get_record(record_uid=uid)
         record_data = vault.vault_data.load_record(record_uid=uid)
+        is_nsf = record is None or record_data is None
+        if is_nsf:
+            record_data = attachment.load_nsf_record(vault, uid)
+            entry = vault.nsf_data.get_record(uid) if vault.nsf_data else None
+            if entry and record_data:
+                record = vault_record.KeeperRecordInfo(
+                    record_uid=uid, version=entry.version, revision=entry.revision,
+                    record_type=_record_type_for_display(record_data), title=record_data.title or uid,
+                    description='', flags=vault_record.RecordFlags(0))
+        if record is None or record_data is None:
+            raise base.CommandError(f'Record "{uid}" could not be loaded.')
         
         self._display_record_header(record, uid)
         
@@ -1555,9 +1673,13 @@ class RecordGetCommand(base.ArgparseCommand):
             self._display_typed_record_detail(record_data, unmask)
         elif isinstance(record_data, vault_record.FileRecord):
             self._display_file_record_detail(record_data)
+
+        if isinstance(record_data, vault_record.TypedRecord):
+            self._display_nsf_attachments(vault, record_data)
         
-        self._display_share_information(vault, uid)
-        self._display_share_admins(vault, uid)
+        if not is_nsf:
+            self._display_share_information(vault, uid)
+            self._display_share_admins(vault, uid)
 
     def _display_record_header(self, record, uid: str):
         """Display the header information for a record."""
@@ -1601,6 +1723,15 @@ class RecordGetCommand(base.ArgparseCommand):
                 logger.info('{0:>20s}: {1:<20s}'.format(field.type, str(field_value)))
         
         self._display_notes(record_data.notes)
+
+    def _display_nsf_attachments(self, vault: vault_online.VaultOnline, record: vault_record.TypedRecord):
+        files = self._nsf_attachment_records(vault, record)
+        if files:
+            logger.info('')
+            logger.info('Attachments:')
+            for file_uid, file_record in files:
+                logger.info('  {0:<32s} {1}'.format(
+                    file_record.title or file_record.file_name or file_uid, file_uid))
 
     def _display_file_record_detail(self, record_data: vault_record.FileRecord):
         """Display file record details."""

@@ -141,6 +141,15 @@ def add_record_to_folder(vault: vault_online.VaultOnline, record: Union[Password
 
 
 def update_record(vault: vault_online.VaultOnline, record: Union[PasswordRecord, TypedRecord]) -> None:
+    # NSF records live in the separate NSF view instead of vault_data. Route
+    # typed NSF updates through the v3 update flow, which also persists
+    # fileRef/script record-link changes.
+    if isinstance(record, TypedRecord):
+        from . import nsf_management
+        if nsf_management.is_nsf_record(vault, record.record_uid):
+            nsf_management.update_nsf_typed_record(vault, record)
+            return
+
     record_info = vault.vault_data.get_record(record.record_uid)
     if not record_info:
         raise Exception(f'Record Update: {record.record_uid}: record cannot be found.')
