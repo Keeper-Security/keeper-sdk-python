@@ -319,12 +319,7 @@ class RecordEditMixin(typed_field_utils.TypedFieldMixin):
                 length = 5
             gen = generator.DicewarePasswordGenerator(length)
         else:
-            if isinstance(length, int):
-                if length > 200:
-                    length = 200
-            else:
-                length = None
-            gen = RecordEditMixin._create_password_generator(policy, length)
+            gen = RecordEditMixin._create_password_generator(policy, length if isinstance(length, int) else None)
         return gen.generate(), None
 
     @staticmethod

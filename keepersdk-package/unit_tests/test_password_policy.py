@@ -155,6 +155,17 @@ class MinimumLengthTests(unittest.TestCase):
                     password_policy.create_password_generator(policy, requested)
                 self.assertIn(str(password_policy.MIN_GENERATED_PASSWORD_LENGTH), str(raised.exception))
 
+    def test_length_above_the_maximum_is_rejected_without_generating(self):
+        self.assertEqual(password_policy.MAX_GENERATED_PASSWORD_LENGTH, 99)
+        for policy in (None, {'lower-use': True}):
+            for requested in (100, 200):
+                with self.assertRaises(ValueError) as raised:
+                    password_policy.create_password_generator(policy, requested)
+                self.assertIn('maximum length should be 99', str(raised.exception))
+
+    def test_maximum_length_itself_is_allowed(self):
+        self.assertEqual(len(_generate(None, 99)), 99)
+
     def test_minimum_length_itself_is_allowed(self):
         self.assertEqual(password_policy.MIN_GENERATED_PASSWORD_LENGTH, 8)
         self.assertEqual(len(_generate(None, 8)), 8)

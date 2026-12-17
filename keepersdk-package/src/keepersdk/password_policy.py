@@ -12,6 +12,7 @@ POLICY_ENFORCEMENT_NAME = 'generated_password_complexity'
 DEFAULT_POLICY_DOMAIN = '_default_'
 DEFAULT_GENERATED_PASSWORD_LENGTH = 20
 MIN_GENERATED_PASSWORD_LENGTH = 8
+MAX_GENERATED_PASSWORD_LENGTH = 99
 
 
 def _policy_domains(policy: Dict[str, Any]) -> Optional[list]:
@@ -88,8 +89,9 @@ def create_password_generator(policy: Optional[Dict[str, Any]] = None,
     and long enough for all category minimums; an explicit ``length`` can only make it
     longer. Without a policy the plain generator is used.
 
-    Raises ``ValueError`` when an explicit ``length`` is below
-    ``MIN_GENERATED_PASSWORD_LENGTH``; no password is generated in that case.
+    Raises ``ValueError`` when an explicit ``length`` is outside
+    ``MIN_GENERATED_PASSWORD_LENGTH``..``MAX_GENERATED_PASSWORD_LENGTH``; no password
+    is generated in that case.
     """
     if length is None:
         requested = DEFAULT_GENERATED_PASSWORD_LENGTH
@@ -97,6 +99,10 @@ def create_password_generator(policy: Optional[Dict[str, Any]] = None,
         raise ValueError(
             f'Password minimum length should be {MIN_GENERATED_PASSWORD_LENGTH} characters '
             f'or more (requested {length}).')
+    elif length > MAX_GENERATED_PASSWORD_LENGTH:
+        raise ValueError(
+            f'Password maximum length should be {MAX_GENERATED_PASSWORD_LENGTH} characters '
+            f'or less (requested {length}).')
     else:
         requested = length
     if not policy:
