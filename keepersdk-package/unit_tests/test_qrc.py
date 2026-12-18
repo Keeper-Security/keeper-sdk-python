@@ -21,11 +21,15 @@ class TestQrcCrypto(unittest.TestCase):
             {107: 1568, 124: 1568, 136: 1568},
         )
 
-    @unittest.skipUnless(qrc_crypto.is_available(), 'keeper-mlkem is not installed')
+    @unittest.skipUnless(qrc_crypto.is_available(), 'cryptography ML-KEM support is unavailable')
     def test_server_can_recover_transmission_key(self):
-        from mlkem import MLKEM_1024_PARAMETERS, ML_KEM
-        kem = ML_KEM(MLKEM_1024_PARAMETERS)
-        mlkem_public, mlkem_private = kem.key_gen()
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import mlkem
+        mlkem_private = mlkem.MLKEM1024PrivateKey.generate()
+        mlkem_public = mlkem_private.public_key().public_bytes(
+            encoding=serialization.Encoding.Raw,
+            format=serialization.PublicFormat.Raw,
+        )
         server_ec_private, server_ec_public = crypto.generate_ec_key()
         transmission_key = utils.generate_aes_key()
 
@@ -33,7 +37,7 @@ class TestQrcCrypto(unittest.TestCase):
             transmission_key, crypto.generate_ec_key()[0], server_ec_public, mlkem_public)
 
         # Server side: decapsulate, ECDH with the client key, derive, decrypt.
-        mlkem_secret = kem.decaps(mlkem_private, message.mlkem_encapsulated_key)
+        mlkem_secret = mlkem_private.decapsulate(message.mlkem_encapsulated_key)
         ec_secret = server_ec_private.exchange(
             ec.ECDH(), crypto.load_ec_public_key(message.client_ec_public_key))
         hybrid_key = qrc_crypto._derive_key(
@@ -100,7 +104,7 @@ def _error(status_code, body):
     return rs
 
 
-@unittest.skipUnless(qrc_crypto.is_available(), 'keeper-mlkem is not installed')
+@unittest.skipUnless(qrc_crypto.is_available(), 'cryptography ML-KEM support is unavailable')
 class TestQrcRequestFallback(unittest.TestCase):
     def setUp(self):
         self.endpoint = endpoint.KeeperEndpoint(configuration.InMemoryConfigurationStorage(), 'keepersecurity.com')
