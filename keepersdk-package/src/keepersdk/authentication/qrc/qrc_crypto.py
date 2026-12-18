@@ -39,14 +39,13 @@ def _mlkem_encapsulation(server_public_key: bytes) -> Tuple[bytes, bytes]:
         )
 
     try:
-        from mlkem import MLKEM_1024_PARAMETERS, ML_KEM
+        from cryptography.hazmat.primitives.asymmetric import mlkem
     except ImportError as exc:
-        raise RuntimeError("keeper-mlkem is not available") from exc
+        raise RuntimeError("cryptography ML-KEM support is not available") from exc
 
     try:
-        shared_secret, encapsulated_key = ML_KEM(MLKEM_1024_PARAMETERS).encaps(
-            server_public_key
-        )
+        public_key = mlkem.MLKEM1024PublicKey.from_public_bytes(server_public_key)
+        shared_secret, encapsulated_key = public_key.encapsulate()
     except Exception as exc:
         raise RuntimeError("ML-KEM encapsulation failed") from exc
 
@@ -86,12 +85,12 @@ def _derive_key(
 
 @functools.lru_cache(maxsize=None)
 def is_available() -> bool:
-    """Return whether the optional ML-KEM implementation can be imported (checked once)."""
+    """Return whether cryptography exposes ML-KEM-1024 support (checked once)."""
     try:
-        import mlkem  # noqa: F401
+        from cryptography.hazmat.primitives.asymmetric import mlkem
+        return hasattr(mlkem, "MLKEM1024PublicKey")
     except ImportError:
         return False
-    return True
 
 
 def encrypt_transmission_key(
