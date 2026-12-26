@@ -148,11 +148,14 @@ class ArgparseCommand(ICliCommand, abc.ABC):
         pass
 
     def _get_all_option_strings(self, parser: argparse.ArgumentParser) -> Set:
-        """Get all valid option strings from the parser and its parents."""
+        """Get all valid option strings from the parser, its parents, and subparsers."""
         options = set()
         for action in parser._actions:
             for opt in action.option_strings:
                 options.add(opt)
+            if isinstance(action, argparse._SubParsersAction) and action.choices:
+                for subparser in action.choices.values():
+                    options.update(self._get_all_option_strings(subparser))
         return options
 
     def _validate_strict_options(self, arg_list: List, valid_options: Set) -> None:
