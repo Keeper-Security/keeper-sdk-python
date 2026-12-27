@@ -25,7 +25,7 @@ def check_biometric_previously_used(username):
     try:
         detector = BiometricDetector()
         handler = detector.get_platform_handler()
-        return handler.get_biometric_flag(username)
+        return handler.get_passkey_login_flag(username)
     except Exception:
         return False
 

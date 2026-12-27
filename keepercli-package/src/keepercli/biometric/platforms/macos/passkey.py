@@ -7,7 +7,8 @@ from dataclasses import replace
 from fido2.webauthn import AuthenticatorAttachment
 
 from keepersdk import utils
-from ..security_key import get_security_key_devices, create_security_key_client
+from ..security_key import (
+    get_security_key_devices, create_security_key_client, ensure_fido2, allows_security_key)
 from .webauthn import MacOSTouchIDWebAuthnClient
 from ...utils.constants import DEFAULT_BIOMETRIC_TIMEOUT
 
@@ -59,10 +60,7 @@ class MacOSPasskeyWebAuthnClient:
                 utils.base64_url_encode(credential.id), options.rp_id,
                 options.timeout / 1000 if options.timeout else None)
             for credential in options.allow_credentials or [])
-        allow_security_key = not options.allow_credentials or any(
-            not credential.transports or any(
-                transport != 'internal' for transport in credential.transports)
-            for credential in options.allow_credentials)
+        allow_security_key = allows_security_key(options.allow_credentials)
         if not allow_security_key:
             if not allow_platform:
                 raise Exception('No supported passkey authenticator is available')
@@ -104,9 +102,9 @@ class MacOSPasskeyWebAuthnClient:
 
         def security_key(index, device):
             try:
-                client = create_security_key_client(self.data_collector, [device])
-                if not any(version.startswith('FIDO_2') for version in client.info.versions):
-                    raise Exception('Passkey login requires a FIDO2 security key, not a U2F-only key')
+                client = create_security_key_client(
+                    self.data_collector, [device], cancel_event=cancelled[index])
+                ensure_fido2(client)
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError('Passkey authentication timed out')
@@ -126,7 +124,7 @@ class MacOSPasskeyWebAuthnClient:
         for offset, device in enumerate(devices, int(allow_platform)):
             threads.append(threading.Thread(target=security_key, args=(offset, device), daemon=True))
 
-        print('Use Touch ID or touch your security key to authenticate...')
+        logging.info('Use Touch ID or touch your security key to authenticate...')
         errors = []
         winner = None
         try:
@@ -156,6 +154,8 @@ class MacOSPasskeyWebAuthnClient:
                 if thread.ident is not None:
                     thread.join(timeout=max(0.0, cleanup_deadline - time.monotonic()))
                     if thread.is_alive():
+                        if hasattr(devices, 'abandoned'):
+                            devices.abandoned = True
                         logging.debug('Passkey worker did not stop within %.1fs; abandoning it',
                                       THREAD_CLEANUP_SECONDS)
 

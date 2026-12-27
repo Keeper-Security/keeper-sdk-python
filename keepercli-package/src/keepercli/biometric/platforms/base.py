@@ -60,6 +60,10 @@ class StorageHandler(ABC):
         """Get biometric flag for user"""
         pass
 
+    def get_passkey_login_flag(self, username: str) -> bool:
+        """True when passkey login should be offered (cached account flag or local credential)."""
+        return self.get_biometric_flag(username)
+
     @abstractmethod
     def store_biometric_flag(self, username: str) -> bool:
         """Store that the account has an active passkey, without a local credential ID."""
@@ -85,6 +89,10 @@ class BasePlatformHandler(PlatformHandler):
     def get_biometric_flag(self, username: str) -> bool:
         """Get biometric flag for user"""
         return self.storage_handler.get_biometric_flag(username)
+
+    def get_passkey_login_flag(self, username: str) -> bool:
+        """True when passkey login should be offered at login."""
+        return self.storage_handler.get_passkey_login_flag(username)
 
     def store_biometric_flag(self, username: str) -> bool:
         """Cache account passkey availability for the next login."""

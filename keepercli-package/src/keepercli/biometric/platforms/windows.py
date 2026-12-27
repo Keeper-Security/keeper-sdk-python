@@ -70,7 +70,11 @@ class WindowsStorageHandler(StorageHandler):
                 winreg.CloseKey(key)
 
     def get_biometric_flag(self, username: str) -> bool:
-        """Get cached account flag or a legacy local credential ID."""
+        """True if a local credential ID exists for the user."""
+        return self.get_credential_id(username) is not None
+
+    def get_passkey_login_flag(self, username: str) -> bool:
+        """True for a cached account passkey flag or a local credential ID."""
         try:
             import winreg
             with self.registry_key() as key:
@@ -85,7 +89,7 @@ class WindowsStorageHandler(StorageHandler):
 
     def store_biometric_flag(self, username: str) -> bool:
         """Store account passkey availability without replacing a legacy credential ID."""
-        if self.get_biometric_flag(username):
+        if self.get_passkey_login_flag(username):
             return True
         try:
             import winreg

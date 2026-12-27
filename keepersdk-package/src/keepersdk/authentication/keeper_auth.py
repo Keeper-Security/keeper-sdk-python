@@ -518,11 +518,6 @@ class KeeperAuth:
                     logger = utils.get_logger()
                     logger.debug('Get enterprise public key error: %s', e)
 
-            # This is best-effort: passkey activation must not make an otherwise
-            # successful login fail. The CLI uses the resulting status to cache
-            # whether it should offer passkey login on the next login.
-            sync_passkey_login_status(self)
-
 
 def load_account_summary(auth: KeeperAuth) -> AccountSummary_pb2.AccountSummaryElements:
     rq = AccountSummary_pb2.AccountSummaryRequest()
@@ -551,6 +546,9 @@ def register_data_key_for_device(auth: KeeperAuth) -> bool:
 def sync_passkey_login_status(auth: KeeperAuth) -> Optional[bool]:
     """Check for active account passkeys and prepare this device for login.
 
+    Opt-in: callers (e.g. the CLI login flow) invoke this explicitly after login;
+    ``KeeperAuth.post_login`` does not, so service/automation users never pay for it.
+
     Returns True when the account has an active passkey and the device data key
     is registered, False when the account has no active passkeys, and None when
     the check could not be completed. Errors are deliberately non-fatal because
@@ -575,7 +573,7 @@ def sync_passkey_login_status(auth: KeeperAuth) -> Optional[bool]:
         auth.auth_context.passkey_login_available = True
         return True
     except Exception as e:
-        utils.get_logger().debug('Sync passkey login status: %s', e)
+        utils.get_logger().warning('Could not sync passkey login status: %s', e)
         return None
 
 def rename_device(auth: KeeperAuth, new_name: str):

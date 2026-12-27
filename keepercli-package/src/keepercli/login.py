@@ -490,14 +490,15 @@ class LoginFlow:
     def post_login(auth: keeper_auth.KeeperAuth,
                    login_passwords: Optional[List[str]] = None) -> keeper_auth.KeeperAuth:
         if auth.auth_context.session_token_restriction == keeper_auth.SessionTokenRestriction.Unrestricted:
-            # The SDK performs the server-side active-passkey check and device
-            # data-key registration. The CLI persists only the availability
-            # marker used to offer passkey login in the next login session.
+            # Opt-in, CLI-only: check for active passkeys (registering this device's
+            # data key if so) and cache the result to offer passkey login next time.
+            # Best-effort: must never fail an otherwise successful login.
             try:
                 from .biometric import cache_passkey_login_availability
+                keeper_auth.sync_passkey_login_status(auth)
                 cache_passkey_login_availability(auth)
             except Exception as e:
-                utils.get_logger().debug('Cache passkey login availability: %s', e)
+                utils.get_logger().warning('Passkey login activation failed: %s', e)
             return auth
 
         if auth.auth_context.session_token_restriction == keeper_auth.SessionTokenRestriction.AccountExpired:

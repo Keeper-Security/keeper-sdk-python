@@ -57,13 +57,18 @@ class MacOSStorageHandler(StorageHandler):
             return None
 
     def get_biometric_flag(self, username: str) -> bool:
-        """Get cached account flag or a legacy local credential ID."""
+        """True if a local credential ID exists for the user."""
+        value = self._get_stored_value(username)
+        return isinstance(value, str) and bool(value)
+
+    def get_passkey_login_flag(self, username: str) -> bool:
+        """True for a cached account passkey flag or a local credential ID."""
         value = self._get_stored_value(username)
         return value is True or (isinstance(value, str) and bool(value))
 
     def store_biometric_flag(self, username: str) -> bool:
         """Store account passkey availability, preserving any legacy credential ID."""
-        if self.get_biometric_flag(username):
+        if self.get_passkey_login_flag(username):
             return True
         return self._store_value(username, True)
 
@@ -74,22 +79,7 @@ class MacOSStorageHandler(StorageHandler):
     def store_credential_id(self, username: str, credential_id: str) -> bool:
         """Store credential ID for user in macOS preferences (also serves as biometric flag)"""
         try:
-            import plistlib
-            prefs = {}
-            
-            if os.path.exists(self.prefs_path):
-                try:
-                    with open(self.prefs_path, 'rb') as f:
-                        prefs = plistlib.load(f)
-                except Exception:
-                    prefs = {}
-            
-            prefs[username] = credential_id
-            
-            os.makedirs(os.path.dirname(self.prefs_path), exist_ok=True)
-            with open(self.prefs_path, 'wb') as f:
-                plistlib.dump(prefs, f)
-            
+            self._update_prefs(lambda prefs: prefs.__setitem__(username, credential_id))
             logging.debug("Stored credential ID for user: %s", username)
             return True
         except Exception as e:
@@ -97,20 +87,42 @@ class MacOSStorageHandler(StorageHandler):
             BiometricErrorHandler.create_storage_error("store credential ID", "macOS", e)
             return False
 
-    def _store_value(self, username: str, value: Any) -> bool:
-        try:
-            import plistlib
-            prefs = {}
-            if os.path.exists(self.prefs_path):
-                try:
+    def _update_prefs(self, mutate) -> None:
+        """Read-modify-write the plist under an exclusive file lock, replacing it atomically.
+
+        A missing file starts empty; an unreadable/corrupt file raises instead of being
+        overwritten, so existing data is never silently destroyed.
+        """
+        import fcntl
+        import plistlib
+        import tempfile
+
+        os.makedirs(os.path.dirname(self.prefs_path), exist_ok=True)
+        with open(self.prefs_path + '.lock', 'a') as lock_file:
+            fcntl.flock(lock_file, fcntl.LOCK_EX)
+            try:
+                prefs = {}
+                if os.path.exists(self.prefs_path):
                     with open(self.prefs_path, 'rb') as f:
                         prefs = plistlib.load(f)
-                except Exception:
-                    prefs = {}
-            prefs[username] = value
-            os.makedirs(os.path.dirname(self.prefs_path), exist_ok=True)
-            with open(self.prefs_path, 'wb') as f:
-                plistlib.dump(prefs, f)
+                    if not isinstance(prefs, dict):
+                        raise ValueError(f'Unexpected preferences format in {self.prefs_path}')
+                mutate(prefs)
+                fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname(self.prefs_path), suffix='.tmp')
+                try:
+                    with os.fdopen(fd, 'wb') as f:
+                        plistlib.dump(prefs, f)
+                    os.replace(tmp_path, self.prefs_path)
+                except BaseException:
+                    if os.path.exists(tmp_path):
+                        os.unlink(tmp_path)
+                    raise
+            finally:
+                fcntl.flock(lock_file, fcntl.LOCK_UN)
+
+    def _store_value(self, username: str, value: Any) -> bool:
+        try:
+            self._update_prefs(lambda prefs: prefs.__setitem__(username, value))
             return True
         except Exception as e:
             logging.warning("Failed to store biometric state for %s: %s", username, str(e))
@@ -137,25 +149,10 @@ class MacOSStorageHandler(StorageHandler):
     def delete_credential_id(self, username: str) -> bool:
         """Delete stored credential ID for user from macOS preferences"""
         try:
-            import plistlib
             if not os.path.exists(self.prefs_path):
-                return True 
-            
-            with open(self.prefs_path, 'rb') as f:
-                prefs = plistlib.load(f)
-            
-            if username not in prefs:
                 return True
-                
-            del prefs[username]
-            
-            with open(self.prefs_path, 'wb') as f:
-                plistlib.dump(prefs, f)
-            
-            with open(self.prefs_path, 'rb') as f:
-                verification_prefs = plistlib.load(f)
-            
-            return username not in verification_prefs
+            self._update_prefs(lambda prefs: prefs.pop(username, None))
+            return True
         except Exception as e:
             logging.warning("Failed to delete credential ID for %s: %s", username, str(e))
             BiometricErrorHandler.create_storage_error("delete credential ID", "macOS", e)

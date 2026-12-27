@@ -61,7 +61,8 @@ def test_transient_failure_leaves_availability_unknown_for_retry():
     assert auth.auth_context.passkey_login_available is None
 
 
-def test_post_login_runs_activation_for_unrestricted_sessions_only():
+def test_sdk_post_login_does_not_sync_passkeys():
+    """Passkey sync is opt-in (CLI only); SDK consumers must not pay for it."""
     auth = keeper_auth.KeeperAuth(MagicMock(), keeper_auth.AuthContext())
     summary = MagicMock()
     summary.license.enterpriseId = 0
@@ -72,13 +73,6 @@ def test_post_login_runs_activation_for_unrestricted_sessions_only():
     summary.isEnterpriseAdmin = False
     auth.auth_context.session_token_restriction = keeper_auth.SessionTokenRestriction.Unrestricted
 
-    with patch.object(keeper_auth, 'load_account_summary', return_value=summary), \
-            patch.object(keeper_auth, 'MessageToDict', return_value={}), \
-            patch.object(keeper_auth, 'sync_passkey_login_status') as sync:
-        auth.post_login()
-    sync.assert_called_once_with(auth)
-
-    auth.auth_context.session_token_restriction = keeper_auth.SessionTokenRestriction.AccountExpired
     with patch.object(keeper_auth, 'load_account_summary', return_value=summary), \
             patch.object(keeper_auth, 'MessageToDict', return_value={}), \
             patch.object(keeper_auth, 'sync_passkey_login_status') as sync:

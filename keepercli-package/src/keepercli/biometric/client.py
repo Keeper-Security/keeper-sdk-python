@@ -85,7 +85,7 @@ class BiometricClient:
             data_collector = DefaultClientDataCollector(origin)
             client = self.platform_handler.create_webauthn_client(data_collector)
 
-            print("Please complete biometric authentication...")
+            logging.info("Please complete biometric authentication...")
             return self.platform_handler.perform_credential_creation(client, options)
 
         except Exception as e:
