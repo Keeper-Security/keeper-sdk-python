@@ -40,6 +40,14 @@ def _resolve_attachment_record(context: KeeperParams, identifier: str):
     if context.vault is None:
         raise base.CommandError('Vault is not initialized. Login to initialize the vault.')
 
+    # An NSF record UID must not go through the classic resolver: it would try to
+    # load the record on demand via the classic API, which has no data for it.
+    nsf_view = context.vault.nsf_data
+    if nsf_view is not None and nsf_view.get_record(identifier) is not None:
+        record = attachment.load_nsf_record(context.vault, identifier)
+        if isinstance(record, (vault_record.TypedRecord, vault_record.FileRecord)):
+            return identifier, record
+
     record_info = record_utils.try_resolve_single_record(identifier, context)
     if record_info:
         record = context.vault.vault_data.load_record(record_info.record_uid)
