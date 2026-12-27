@@ -1524,17 +1524,22 @@ def _prepare_folder_for_creation(
         folder_name: str,
         parent_uid: Optional[str],
         color: Optional[str],
-        inherit_permissions: bool) -> folder_pb2.FolderData:
+        inherit_permissions: bool,
+        known_keys: Optional[Dict[str, bytes]] = None) -> folder_pb2.FolderData:
     folder_key = os.urandom(32)
     auth = vault.keeper_auth.auth_context
     enc_key = auth.data_key
     api_parent = _api_parent_uid(parent_uid)
     if api_parent:
-        try:
-            parent_key = _get_folder_key(vault, api_parent)
-            enc_key = parent_key
-        except NsfError:
-            pass
+        if known_keys and api_parent in known_keys:
+            enc_key = known_keys[api_parent]
+        else:
+            try:
+                enc_key = _get_folder_key(vault, api_parent)
+            except NsfError:
+                pass
+    if known_keys is not None:
+        known_keys[folder_uid] = folder_key
     encrypted_fk = _encrypt_folder_key(folder_key, enc_key)
     username = getattr(vault.keeper_auth, 'login', None) or ''
     fd = _create_folder_data_message(
@@ -1594,6 +1599,59 @@ def create_nsf_folder(
         raise KeeperApiError(result.status, result.message)
     _request_sync(vault, request_sync)
     return result
+
+
+def create_nsf_folders_batch(
+        vault: VaultOnline,
+        folders: List[Tuple[str, str, Optional[str], bool]],
+        *,
+        request_sync: bool = True) -> List[NsfFolderModifyResult]:
+    """Create several NSF folders using as few requests as possible.
+
+    ``folders`` is a list of ``(key, name, parent, inherit_permissions)`` where
+    ``parent`` is an existing NSF folder UID, ``None`` for the root, or the ``key``
+    of an earlier entry in the same list. Folders are sent parent-before-child, one
+    request per nesting level, so parents need not be synced locally yet.
+    Raises ``KeeperApiError`` on the first failure; results are returned in input order.
+    """
+    uid_by_key: Dict[str, str] = {}
+    depth_by_key: Dict[str, int] = {}
+    for key, _name, parent, _inherit in folders:
+        if parent in uid_by_key or parent in depth_by_key:
+            depth_by_key[key] = depth_by_key[parent] + 1
+        else:
+            depth_by_key[key] = 0
+        uid_by_key[key] = utils.generate_uid()
+
+    known_keys: Dict[str, bytes] = {}
+    results: Dict[str, NsfFolderModifyResult] = {}
+    max_depth = max(depth_by_key.values(), default=-1)
+    for depth in range(max_depth + 1):
+        level = [f for f in folders if depth_by_key[f[0]] == depth]
+        for offset in range(0, len(level), 100):
+            chunk = level[offset:offset + 100]
+            rq = folder_pb2.FolderAddRequest()
+            for key, name, parent, inherit in chunk:
+                parent_uid = uid_by_key.get(parent, parent) if parent else None
+                rq.folderData.append(_prepare_folder_for_creation(
+                    vault, uid_by_key[key], name, parent_uid, None, inherit, known_keys))
+            response = vault.keeper_auth.execute_auth_rest(
+                'vault/folders/v3/add', rq, response_type=folder_pb2.FolderAddResponse)
+            assert response is not None
+            rows = list(response.folderAddResults)
+            if len(rows) != len(chunk):
+                raise KeeperApiError('no_results', 'Unexpected folder add response')
+            for (key, _n, _p, _i), row in zip(chunk, rows):
+                res = NsfFolderModifyResult(
+                    folder_uid=uid_by_key[key],
+                    success=row.status == folder_pb2.SUCCESS,
+                    status=folder_pb2.FolderModifyStatus.Name(row.status),
+                    message=row.message)
+                if not res.success:
+                    raise KeeperApiError(res.status, res.message)
+                results[key] = res
+    _request_sync(vault, request_sync and bool(results))
+    return [results[f[0]] for f in folders]
 
 
 def update_nsf_folder(

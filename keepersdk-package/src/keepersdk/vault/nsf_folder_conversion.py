@@ -611,6 +611,7 @@ def convert_classic_folder_to_nsf(
 
     plan.stage = 2
     try:
+        to_create: List[Tuple[str, str, Optional[str], bool]] = []
         for entry in plan.folders:
             parent_entry = next((x for x in plan.folders if x.source_uid == entry.target_parent_source_uid), None)
             parent_uid = parent_entry.target_uid if parent_entry else plan.destination_uid
@@ -625,9 +626,19 @@ def convert_classic_folder_to_nsf(
                 entry.target_uid = entry.reuse_folder_uid
                 plan.reused_folders += 1
             else:
-                result = nsf_management.create_nsf_folder(
-                    vault, entry.name, parent_uid=parent_uid, inherit_permissions=bool(parent_uid), request_sync=False)
-                entry.target_uid = result.folder_uid
+                # Parent is either an existing NSF folder UID or the key (source uid) of a
+                # folder created earlier in this same batch.
+                if parent_entry and not parent_entry.target_uid:
+                    parent_ref: Optional[str] = parent_entry.source_uid
+                else:
+                    parent_ref = parent_uid
+                to_create.append((entry.source_uid, entry.name, parent_ref, bool(parent_uid or parent_ref)))
+        if to_create:
+            created = nsf_management.create_nsf_folders_batch(vault, to_create, request_sync=False)
+            by_source = {x[0]: r.folder_uid for x, r in zip(to_create, created)}
+            for entry in plan.folders:
+                if entry.source_uid in by_source:
+                    entry.target_uid = by_source[entry.source_uid]
     except Exception as exc:
         plan.issues.append(f'Folder creation stopped: {exc}')
         _capture_status(vault, plan)
