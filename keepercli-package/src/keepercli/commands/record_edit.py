@@ -997,6 +997,9 @@ class RecordDownloadAttachmentCommand(base.ArgparseCommand):
                         help='Preserve vault folder structure')
     parser.add_argument('--record-title', dest='record_title', action='store_true',
                         help='Add record title to attachment file.')
+    parser.add_argument('--file-uid', dest='file_uid', action='append', metavar='FILE_UID',
+                        help='Download only the attachment with this file UID (see "get" or "nsf-get" '
+                             'for attachment UIDs). Can be repeated')
     parser.add_argument('records', nargs='*', metavar='PATH', help='Record or folder path or UID')
 
     def __init__(self):
@@ -1027,8 +1030,23 @@ class RecordDownloadAttachmentCommand(base.ArgparseCommand):
 
         preserve_dir = kwargs.get('preserve_dir') is True
         record_title = kwargs.get('record_title') is True
+        file_uids = kwargs.get('file_uid') or []
+        if isinstance(file_uids, str):
+            file_uids = [file_uids]
+        file_uids = [x.strip() for x in file_uids if x and x.strip()]
+        found_file_uids = set()
         for record_uid in record_uids:
-            attachments = list(attachment.prepare_attachment_download(context.vault, record_uid))
+            if file_uids:
+                # Match on the exact file UID so a title/name can never select a different file.
+                attachments = []
+                for file_uid in dict.fromkeys(file_uids):
+                    matches = [x for x in attachment.prepare_attachment_download(
+                        context.vault, record_uid, file_uid) if x.file_id == file_uid]
+                    attachments.extend(matches)
+                    if matches:
+                        found_file_uids.add(file_uid)
+            else:
+                attachments = list(attachment.prepare_attachment_download(context.vault, record_uid))
             if len(attachments) == 0:
                 continue
 
@@ -1080,6 +1098,11 @@ class RecordDownloadAttachmentCommand(base.ArgparseCommand):
                     base_name, ext = os.path.splitext(file_name)
                     name = os.path.join(subfolder_path, f'{base_name}({atta.file_id}){ext}')
                 atta.download_to_file(str(name))
+
+        missing = [x for x in dict.fromkeys(file_uids) if x not in found_file_uids]
+        if missing:
+            raise base.CommandError(
+                f'Attachment file UID(s) not found on the specified record(s): {", ".join(missing)}')
 
 
 class RecordUploadAttachmentCommand(base.ArgparseCommand):
