@@ -182,10 +182,16 @@ def load_user_public_key(vault: VaultOnline, user_email: str):
         keys = auth.get_user_keys(user_email)
     if not keys:
         raise ValueError(f'Public key not found for user {user_email}')
-    if keys.rsa:
+    # Enterprises that forbid key type 2 (RSA) reject RSA-encrypted keys, so ECC must
+    # win whenever the sharer's account forbids RSA; otherwise keep preferring RSA.
+    forbid_rsa = bool(auth.auth_context.forbid_rsa)
+    if keys.rsa and not forbid_rsa:
         return crypto.load_rsa_public_key(keys.rsa), False
     if keys.ec:
         return crypto.load_ec_public_key(keys.ec), True
+    if keys.rsa:
+        raise ValueError(
+            f'User {user_email} has only an RSA public key, which this account is not allowed to use')
     raise ValueError(f'No valid public key for user {user_email}')
 
 
