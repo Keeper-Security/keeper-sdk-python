@@ -2,7 +2,8 @@ import argparse
 import json
 from typing import Any, Dict, List, Mapping, Optional, Union
 
-from keepersdk.vault import nsf_folder_records, nsf_management, nsf_sharing, vault_record, nsf_common
+from keepersdk.vault import (nsf_folder_conversion, nsf_folder_records, nsf_management,
+                             nsf_sharing, vault_record, nsf_common)
 from keepersdk.vault.share_management_utils import parse_nsf_share_expiration
 from keepersdk.vault.nsf_management import (
     NsfError,
@@ -970,6 +971,133 @@ class NsfConvertCommand(base.ArgparseCommand):
             sum(1 for r in results if not r.success and not r.outcome_uncertain and not r.skipped),
             sum(1 for r in results if r.skipped),
         )
+
+
+class NsfConvertFolderCommand(base.ArgparseCommand):
+    """Convert a Classic folder tree to NSF folders."""
+
+    def __init__(self):
+        parser = argparse.ArgumentParser(
+            prog='nsf-convert-folder',
+            description='Convert a Classic folder tree and its records to NSF folders.',
+        )
+        parser.add_argument(
+            'source', nargs='+', help='Classic folder UID, unique name, or full path (names may contain spaces)')
+        parser.add_argument(
+            '--folder', help='Existing NSF destination folder UID or unique name; omitted means NSF root')
+        parser.add_argument(
+            '--dry-run', action='store_true', help='Show the conversion plan without changing the vault')
+        parser.add_argument(
+            '--retry', action='store_true',
+            help='Offer matching NSF folders from an earlier partial conversion')
+        parser.add_argument(
+            '-f', '--force', action='store_true',
+            help='Skip conversion and source-deletion confirmations')
+        super().__init__(parser)
+
+    def execute(self, context: KeeperParams, **kwargs):
+        vault = _require_vault(context)
+        if kwargs.get('retry') and kwargs.get('force'):
+            raise base.CommandError('--retry cannot be combined with --force.')
+        vault.sync_down()
+        source = _wrap_nsf(
+            'nsf-convert-folder',
+            lambda: nsf_folder_conversion.resolve_classic_folder_reference(
+                vault, ' '.join(kwargs['source']) if isinstance(kwargs['source'], list) else kwargs['source']))
+        destination_uid = _wrap_nsf(
+            'nsf-convert-folder',
+            lambda: nsf_folder_conversion.resolve_nsf_folder_reference(vault, kwargs.get('folder')))
+        plan = _wrap_nsf(
+            'nsf-convert-folder',
+            lambda: nsf_folder_conversion.plan_classic_folder_to_nsf(
+                vault, source.folder_uid, destination_uid or None, retry=kwargs.get('retry', False)))
+
+        logger.info('Classic-to-NSF folder conversion preview')
+        logger.warning(
+            'Record conversion is permanent. The Classic source tree is deleted only after full verification.')
+        logger.info('Source: %s (%s)', nsf_folder_conversion.sanitize_for_display(source.name), source.folder_uid)
+        destination_path = nsf_folder_conversion.get_nsf_folder_path(vault, plan.destination_uid)
+        destination_label = (f'{destination_path} ({plan.destination_uid})'
+                             if plan.destination_uid else 'NSF root')
+        logger.info('Destination: %s', destination_label)
+        if plan.destination_access:
+            logger.warning('Destination access that converted items may inherit:')
+            for access in plan.destination_access:
+                accessor = access.get('username') or access.get('accessor_uid') or ''
+                logger.info('  %s: %s — %s%s', access.get('access_type', '').removeprefix('AT_').lower(),
+                            nsf_folder_conversion.sanitize_for_display(accessor), access.get('role', ''),
+                            ' (inherited)' if access.get('inherited') else ' (direct)')
+        logger.info('Folders: %d; records: %d; PAM records skipped: %d',
+                    len(plan.folders), len(plan.record_uids), len(plan.skipped_pam_record_uids))
+        for entry in plan.folders:
+            parent = entry.target_parent_source_uid or plan.destination_uid or 'NSF root'
+            logger.info('  %s (%s) -> parent %s; depth %d; records %d',
+                        nsf_folder_conversion.sanitize_for_display(entry.name), entry.source_uid,
+                        parent, entry.target_depth, len(entry.record_uids))
+        if plan.skipped_pam_record_uids:
+            logger.warning('PAM records will remain in the Classic source: %s',
+                           ', '.join(plan.skipped_pam_record_uids))
+        if kwargs.get('dry_run'):
+            return
+
+        if plan.retry:
+            used = set()
+            for entry in plan.folders:
+                candidates = [uid for uid in nsf_folder_conversion.get_classic_folder_retry_candidates(
+                    vault, plan, entry.source_uid) if uid not in used]
+                if not candidates:
+                    continue
+                logger.info('Matching NSF folders for %s (%s):', entry.name, entry.source_uid)
+                for index, uid in enumerate(candidates, 1):
+                    folder = vault.nsf_data.get_folder(uid)
+                    logger.info('  %d. %s (%s)', index,
+                                nsf_folder_conversion.get_nsf_folder_path(vault, uid) or folder.name, uid)
+                answer = input('Enter number, 0 to create new, or q to cancel: ').strip()
+                if answer.casefold() == 'q':
+                    logger.info('Conversion cancelled.')
+                    return
+                if answer == '0':
+                    continue
+                if not answer.isdigit() or int(answer) < 1 or int(answer) > len(candidates):
+                    raise base.CommandError('Invalid retry selection; conversion cancelled.')
+                entry.reuse_folder_uid = candidates[int(answer) - 1]
+                used.add(entry.reuse_folder_uid)
+
+        if not kwargs.get('force') and not prompt_utils.user_choice(
+                'Proceed with Classic folder conversion?', 'yn', default='n') in ('y', 'yes'):
+            logger.info('Conversion cancelled.')
+            return
+        plan = _wrap_nsf(
+            'nsf-convert-folder',
+            lambda: nsf_folder_conversion.convert_classic_folder_to_nsf(vault, plan))
+        if not plan.complete:
+            logger.warning('Conversion is incomplete. The Classic source was retained; no rollback was attempted.')
+            logger.info('Records confirmed in NSF: %d', len(plan.confirmed_record_uids))
+            for uid in plan.confirmed_record_uids:
+                logger.info('  %s', uid)
+            logger.info('Records still in Classic: %d', len(plan.classic_record_uids))
+            for uid in plan.classic_record_uids:
+                logger.info('  %s', uid)
+            logger.info('Records with unconfirmed conversion result: %d', len(plan.unconfirmed_record_uids))
+            for uid in plan.unconfirmed_record_uids:
+                logger.info('  %s', uid)
+            for issue in plan.issues:
+                logger.warning('  - %s', issue)
+            return
+
+        logger.info('Conversion complete: %d record(s) converted, %d folder(s) created, %d folder(s) reused.',
+                    plan.converted_records, len(plan.folders) - plan.reused_folders, plan.reused_folders)
+        if plan.skipped_pam_record_uids:
+            logger.info('Classic source retained because PAM records were skipped.')
+            return
+        if not kwargs.get('force') and not prompt_utils.user_choice(
+                'Conversion succeeded. Delete the Classic source tree?', 'yn', default='n') in ('y', 'yes'):
+            logger.info('Classic source retained.')
+            return
+        plan = _wrap_nsf('nsf-convert-folder',
+                         lambda: nsf_folder_conversion.delete_classic_folder_after_nsf_conversion(vault, plan))
+        logger.info('Classic source tree deleted.' if plan.source_deleted else
+                    'WARNING: Classic source tree could not be confirmed deleted.')
 
 class NsfRecordDetailsCommand(base.ArgparseCommand):
 
