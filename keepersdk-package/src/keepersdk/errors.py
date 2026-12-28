@@ -26,3 +26,11 @@ class RegionRedirectError(KeeperError):
 
 class InvalidDeviceTokenError(KeeperError):
     pass
+
+
+class AccessDeniedError(KeeperError):
+    """The server refused an operation because the user lacks a required privilege."""
+    DEFAULT_MESSAGE = 'You do not have the required privilege to perform this operation.'
+
+    def __init__(self, message: str = DEFAULT_MESSAGE) -> None:
+        super().__init__(message)

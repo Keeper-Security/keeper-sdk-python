@@ -66,11 +66,13 @@ def require_report_privilege(context: KeeperParams) -> None:
 
 
 def require_compliance_report_privilege(context: KeeperParams) -> None:
-    """Require the RUN_COMPLIANCE_REPORTS privilege before compliance reports.
+    """Require both RUN_REPORTS and RUN_COMPLIANCE_REPORTS for compliance-data reports.
 
-    This is independent of RUN_REPORTS: a user holding only the compliance
-    privilege may run compliance reports.
+    These reports (compliance, aging-report, external-shares-report) need the
+    reporting privilege to run and the compliance privilege to read the data, so
+    holding only one of them is not enough. RUN_REPORTS is checked first.
     """
+    _require_privilege(context, enterprise_types.RolePrivilege.RunSecurityReports)
     _require_privilege(context, enterprise_types.RolePrivilege.RunComplianceReports)
 
 

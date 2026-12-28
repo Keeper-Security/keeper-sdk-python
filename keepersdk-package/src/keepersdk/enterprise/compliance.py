@@ -9,7 +9,7 @@ from typing import Optional, List, Dict, Any, Iterable, Set, Tuple, Callable
 
 from ..authentication import keeper_auth
 from ..proto import enterprise_pb2
-from .. import crypto, utils
+from .. import crypto, errors, utils
 from . import enterprise_types
 from ..plugins.sox import storage_types as st
 
@@ -28,6 +28,12 @@ REPORT_TYPE_VAULT = 'vault'
 REPORT_TYPE_EXTERNAL_SHARES = 'external_shares'
 
 logger = logging.getLogger(__name__)
+
+
+def _is_access_denied(error: Exception) -> bool:
+    text = str(error)
+    return (getattr(error, 'result_code', '') == 'access_denied' or 'access_denied' in text
+            or 'no run compliance reports privilege' in text)
 
 
 PERMISSION_OWNER = 1
@@ -623,6 +629,9 @@ class ComplianceReportGenerator:
                         continuation_token = None
                         
                 except Exception as e:
+                    if _is_access_denied(e):
+                        # Never report partial/empty data as a successful report.
+                        raise errors.AccessDeniedError() from e
                     logger.warning(f'Error fetching preliminary compliance data: {e}')
                     break
             
@@ -686,10 +695,10 @@ class ComplianceReportGenerator:
                         self._progress_callback(f'Loading compliance data - Users: {total_users}/{total_users}, Current Batch: {batch_idx + 1}/{total_batches} ({pct:.2f}%)')
                     
                 except Exception as e:
-                    error_msg = str(e)
-                    if 'access_denied' in error_msg or 'no run compliance reports privilege' in error_msg:
-                        self._build_permissions_from_enterprise_data()
-                        break
+                    if _is_access_denied(e):
+                        # Do not silently fall back to vault-derived data: the server said
+                        # this user may not run compliance reports.
+                        raise errors.AccessDeniedError() from e
                     else:
                         logger.warning(f'Error fetching full compliance data batch {batch_idx + 1}/{total_batches}: {e}')
                         continue

@@ -273,6 +273,7 @@ class AuditAlertList(base.ArgparseCommand, AuditSettingMixin):
 
     def execute(self, context: KeeperParams, **kwargs) -> Any:
         base.require_login(context)
+        base.require_report_privilege(context)
         alerts = self.load_settings(context.auth, kwargs.get('reload') or False)
         if not isinstance(alerts, dict):
             raise base.CommandError('No alerts found')
@@ -327,7 +328,7 @@ class AuditAlertView(base.ArgparseCommand, AuditSettingMixin):
 
     def execute(self, context: KeeperParams, **kwargs) -> None:
         base.require_login(context)
-        base.require_enterprise_admin(context)
+        base.require_report_privilege(context)
 
         show_recipient = True
         show_filter = True
@@ -454,6 +455,7 @@ class AuditAlertDelete(base.ArgparseCommand, AuditSettingMixin):
         super().__init__(parser)
     def execute(self, context: KeeperParams, **kwargs) -> Any:
         base.require_login(context)
+        base.require_report_privilege(context)
 
         alert = AuditSettingMixin.get_alert_configuration(context.auth, kwargs.get('target'))
         if not alert:
@@ -493,6 +495,7 @@ class AuditAlertAdd(base.ArgparseCommand, AuditSettingMixin):
 
     def execute(self, context: KeeperParams, **kwargs) -> Any:
         base.require_login(context)
+        base.require_report_privilege(context)
         name = kwargs.get('name')
         if not name:
             raise base.CommandError('Alert name is required parameter')
@@ -552,6 +555,7 @@ class AuditAlertEdit(base.ArgparseCommand, AuditSettingMixin):
 
     def execute(self, context: KeeperParams, **kwargs) -> Any:
         base.require_login(context)
+        base.require_report_privilege(context)
 
         alert = AuditSettingMixin.get_alert_configuration(context.auth, kwargs.get('target'))
         self.apply_alert_options(context, alert, **kwargs)
@@ -595,6 +599,7 @@ class AuditAlertResetCount(base.ArgparseCommand, AuditSettingMixin):
 
     def execute(self, context: KeeperParams, **kwargs) -> Any:
         base.require_login(context)
+        base.require_report_privilege(context)
         alert = AuditSettingMixin.get_alert_configuration(context.auth, kwargs.get('target'))
         rq = {
             'command': 'put_enterprise_setting',
@@ -651,6 +656,7 @@ class AuditAlertRecipients(base.ArgparseCommand, AuditSettingMixin):
 
     def execute(self, context: KeeperParams, **kwargs) -> Any:
         base.require_login(context)
+        base.require_report_privilege(context)
         alert = AuditSettingMixin.get_alert_configuration(context.auth, kwargs.get('target'))
         action = kwargs.get('action')
         skip_update = False
