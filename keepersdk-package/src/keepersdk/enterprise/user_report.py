@@ -6,6 +6,7 @@ from collections import defaultdict
 from typing import Optional, List, Dict, Set, Any, Iterable
 
 from ..authentication import keeper_auth
+from .. import errors
 from . import enterprise_types
 
 
@@ -200,6 +201,10 @@ class UserReportGenerator:
                     last_created = row.get('last_created')
                     if username and last_created:
                         self._last_login_cache[username] = int(last_created)
+            except errors.KeeperApiError:
+                # Surface server errors (e.g. "filter: no rows to be returned") like Commander.
+                self._last_login_cache = None
+                raise
             except Exception:
                 pass
         
