@@ -9,6 +9,7 @@
 # Contact: ops@keepersecurity.com
 #
 
+import logging
 import argparse
 
 from ..utils.aaguid import get_provider_name_from_aaguid
@@ -36,10 +37,10 @@ class BiometricListCommand(BiometricArgparseCommand):
     def _display_credentials(self, passkeys):
         """Display credentials in table format"""
         if not passkeys:
-            print("No biometric authentication methods found.")
+            logging.info("No biometric authentication methods found.")
         else:
-            print("\nRegistered Biometric Authentication Methods:")
-            print("-" * 70)
+            logging.info("Registered Biometric Authentication Methods:")
+            logging.info("-" * 70)
             for passkey in passkeys:
                 created_date = self._format_timestamp(passkey.get('created'))
                 last_used_date = self._format_timestamp(passkey.get('last_used'))
@@ -51,7 +52,7 @@ class BiometricListCommand(BiometricArgparseCommand):
                     provider_name = get_provider_name_from_aaguid(aaguid)
                     display_name = provider_name
                 
-                print(f"Name: {display_name}")
-                print(f"Created: {created_date}")
-                print(f"Last Used: {last_used_date}")
-                print("-" * 70) 
+                logging.info(f"Name: {display_name}")
+                logging.info(f"Created: {created_date}")
+                logging.info(f"Last Used: {last_used_date}")
+                logging.info("-" * 70)

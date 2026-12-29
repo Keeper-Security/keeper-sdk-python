@@ -116,7 +116,7 @@ class BiometricRegisterCommand(BiometricArgparseCommand):
         """Report successful registration"""
         if self._check_biometric_flag(username):
             logging.info(SUCCESS_MESSAGES['registration_complete'])
-            print(f'\nSuccess! Biometric authentication "{friendly_name}" has been registered.')
-            print(f'\nPlease register your device using the \033[31m"this-device register"\033[0m command to set biometric authentication as your default login method.')
+            logging.info(f'Success! Biometric authentication "{friendly_name}" has been registered.')
+            logging.info(f'Please register your device using the \033[31m"this-device register"\033[0m command to set biometric authentication as your default login method.')
         else:
-            print(f'\nBiometric authentication setup incomplete. Please try again.')        
+            logging.error(f'Biometric authentication setup incomplete. Please try again.')
