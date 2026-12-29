@@ -9,6 +9,7 @@
 # Contact: ops@keepersecurity.com
 #
 
+import logging
 import argparse
 import platform
 import subprocess
@@ -36,11 +37,11 @@ class BiometricUnregisterCommand(BiometricArgparseCommand):
         def _unregister():
             username = context.auth.auth_context.username
             if not self._check_biometric_flag(username):
-                print(f"Biometric authentication is already disabled for user '{username}'.")
+                logging.info(f"Biometric authentication is already disabled for user '{username}'.")
                 return
 
             if not kwargs.get('confirm') and not self._get_user_confirmation(username):
-                print("Operation cancelled by user")
+                logging.info("Operation cancelled by user")
                 return
 
             rp_id = self._get_rp_id_from_server(context)
@@ -75,12 +76,12 @@ class BiometricUnregisterCommand(BiometricArgparseCommand):
             rp_id = pk_options.get('rpId')
             
             if not rp_id:
-                print("Warning: Could not get RP ID from server - using limited cleanup")
+                logging.warning("Could not get RP ID from server - using limited cleanup")
                 return None
                 
             return rp_id
         except Exception as e:
-            print(f"Warning: Could not get RP ID from server ({str(e)}) - using limited cleanup")
+            logging.warning(f"Could not get RP ID from server ({str(e)}) - using limited cleanup")
             return None
 
     def _disable_server_passkeys(self, context: KeeperParams):
@@ -92,15 +93,15 @@ class BiometricUnregisterCommand(BiometricArgparseCommand):
                 passkey_result = self._disable_specific_passkey(context.vault, stored_credential_id)
                 self._process_specific_passkey_result(passkey_result)
             else:
-                print("Warning: No stored credential ID found for this device.")
-                print("This could mean:")
-                print("  - The credential was already removed")
-                print("  - Registration was incomplete")
-                print("")
-                print("No passkeys will be disabled on the server.")
+                logging.warning("No stored credential ID found for this device.")
+                logging.info("This could mean:")
+                logging.info("  - The credential was already removed")
+                logging.info("  - Registration was incomplete")
+                logging.info("")
+                logging.info("No passkeys will be disabled on the server.")
                         
         except Exception as e:
-            print(f"Failed to disable passkey on server: {str(e)}")
+            logging.error(f"Failed to disable passkey on server: {str(e)}")
 
     def _get_stored_credential_id(self, username: str) -> Optional[str]:
         """Get the stored credential ID for this device"""
@@ -111,7 +112,7 @@ class BiometricUnregisterCommand(BiometricArgparseCommand):
                 if storage_handler and hasattr(storage_handler, 'get_credential_id'):
                     return storage_handler.get_credential_id(username)
         except Exception as e:
-            print(f"Warning: Could not retrieve stored credential ID: {str(e)}")
+            logging.warning(f"Could not retrieve stored credential ID: {str(e)}")
         return None
 
     def _disable_specific_passkey(self, vault: vault_online.VaultOnline, credential_id: str):
@@ -152,9 +153,9 @@ class BiometricUnregisterCommand(BiometricArgparseCommand):
             elif status == STATUS_SUCCESS:
                 pass
             else:
-                print(f"Failed to disable passkey: {message}")
+                logging.error(f"Failed to disable passkey: {message}")
         else:
-            print(f"Unexpected result when disabling passkey: {passkey_result}")
+            logging.error(f"Unexpected result when disabling passkey: {passkey_result}")
 
     def _cleanup_local_credentials(self, rp_id: Optional[str] = None) -> bool:
         """Clean up local biometric credentials (platform-specific)"""
@@ -168,7 +169,7 @@ class BiometricUnregisterCommand(BiometricArgparseCommand):
             else:
                 return True
         except Exception as e:
-            print(f"Warning: Could not clean up local credentials: {str(e)}")
+            logging.warning(f"Could not clean up local credentials: {str(e)}")
             return False
 
     def _cleanup_macos_keychain_credentials(self, rp_id: Optional[str] = None) -> bool:
@@ -179,7 +180,7 @@ class BiometricUnregisterCommand(BiometricArgparseCommand):
             if rp_id:
                 services_to_clean.append(f"{MACOS_KEYCHAIN_SERVICE_PREFIX} - {rp_id}")
             else:
-                print("RP ID not available - performing limited cleanup")
+                logging.info("RP ID not available - performing limited cleanup")
             
             deleted_count = 0
             for service_name in services_to_clean:
@@ -215,8 +216,8 @@ class BiometricUnregisterCommand(BiometricArgparseCommand):
     def _report_unregister_results(self, username: str, delete_success: bool, cleanup_success: bool):
         """Report the results of the unregister operation"""
         if delete_success:
-            print(SUCCESS_MESSAGES['unregistration_complete'] + f" for user '{username}'.")
+            logging.info(SUCCESS_MESSAGES['unregistration_complete'] + f" for user '{username}'.")
             if cleanup_success:
-                print("Default authentication will be used for future logins.")
+                logging.info("Default authentication will be used for future logins.")
         else:
-            print(f"Failed to remove biometric authentication for user '{username}'. Please try again.")
+            logging.error(f"Failed to remove biometric authentication for user '{username}'. Please try again.")

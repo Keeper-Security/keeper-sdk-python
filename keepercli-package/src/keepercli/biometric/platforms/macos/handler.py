@@ -17,15 +17,13 @@ from typing import Dict, Any, Tuple, Optional
 
 from fido2.webauthn import PublicKeyCredentialCreationOptions, PublicKeyCredentialRequestOptions
 
-from keepersdk import utils
 from ..base import BasePlatformHandler, StorageHandler
 from .keychain import MacOSKeychainManager
-from .webauthn import MacOSTouchIDWebAuthnClient
+from .passkey import MacOSPasskeyWebAuthnClient
+from ..security_key import get_security_key_devices
 from ...utils.constants import (
     MACOS_PREFS_PATH,
-    ERROR_MESSAGES,
-    PLATFORM_DARWIN,
-    DEFAULT_BIOMETRIC_TIMEOUT
+    PLATFORM_DARWIN
 )
 from ...utils.error_handler import BiometricErrorHandler
 
@@ -42,9 +40,37 @@ class MacOSStorageHandler(StorageHandler):
         home_dir = os.path.expanduser("~")
         return os.path.join(home_dir, "Library", "Preferences", MACOS_PREFS_PATH)
 
+    def _get_stored_value(self, username: str):
+        """Read a user's cached biometric state or credential ID from preferences."""
+        import plistlib
+
+        try:
+            if not os.path.exists(self.prefs_path):
+                return None
+
+            with open(self.prefs_path, "rb") as f:
+                prefs = plistlib.load(f)
+
+            return prefs.get(username) if isinstance(prefs, dict) else None
+        except Exception as e:
+            logging.warning("Failed to retrieve biometric state for %s: %s", username, e)
+            return None
+
     def get_biometric_flag(self, username: str) -> bool:
-        """Get biometric flag from macOS preferences - True if credential ID exists"""
-        return self.get_credential_id(username) is not None
+        """True if a local credential ID exists for the user."""
+        value = self._get_stored_value(username)
+        return isinstance(value, str) and bool(value)
+
+    def get_passkey_login_flag(self, username: str) -> bool:
+        """True for a cached account passkey flag or a local credential ID."""
+        value = self._get_stored_value(username)
+        return value is True or (isinstance(value, str) and bool(value))
+
+    def store_biometric_flag(self, username: str) -> bool:
+        """Store account passkey availability, preserving any legacy credential ID."""
+        if self.get_passkey_login_flag(username):
+            return True
+        return self._store_value(username, True)
 
     def delete_biometric_flag(self, username: str) -> bool:
         """Delete biometric flag from macOS preferences - removes credential ID"""
@@ -53,27 +79,54 @@ class MacOSStorageHandler(StorageHandler):
     def store_credential_id(self, username: str, credential_id: str) -> bool:
         """Store credential ID for user in macOS preferences (also serves as biometric flag)"""
         try:
-            import plistlib
-            prefs = {}
-            
-            if os.path.exists(self.prefs_path):
-                try:
-                    with open(self.prefs_path, 'rb') as f:
-                        prefs = plistlib.load(f)
-                except Exception:
-                    prefs = {}
-            
-            prefs[username] = credential_id
-            
-            os.makedirs(os.path.dirname(self.prefs_path), exist_ok=True)
-            with open(self.prefs_path, 'wb') as f:
-                plistlib.dump(prefs, f)
-            
+            self._update_prefs(lambda prefs: prefs.__setitem__(username, credential_id))
             logging.debug("Stored credential ID for user: %s", username)
             return True
         except Exception as e:
             logging.warning("Failed to store credential ID for %s: %s", username, str(e))
             BiometricErrorHandler.create_storage_error("store credential ID", "macOS", e)
+            return False
+
+    def _update_prefs(self, mutate) -> None:
+        """Read-modify-write the plist under an exclusive file lock, replacing it atomically.
+
+        A missing file starts empty; an unreadable/corrupt file raises instead of being
+        overwritten, so existing data is never silently destroyed.
+        """
+        import fcntl
+        import plistlib
+        import tempfile
+
+        os.makedirs(os.path.dirname(self.prefs_path), exist_ok=True)
+        with open(self.prefs_path + '.lock', 'a') as lock_file:
+            fcntl.flock(lock_file, fcntl.LOCK_EX)
+            try:
+                prefs = {}
+                if os.path.exists(self.prefs_path):
+                    with open(self.prefs_path, 'rb') as f:
+                        prefs = plistlib.load(f)
+                    if not isinstance(prefs, dict):
+                        raise ValueError(f'Unexpected preferences format in {self.prefs_path}')
+                mutate(prefs)
+                fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname(self.prefs_path), suffix='.tmp')
+                try:
+                    with os.fdopen(fd, 'wb') as f:
+                        plistlib.dump(prefs, f)
+                    os.replace(tmp_path, self.prefs_path)
+                except BaseException:
+                    if os.path.exists(tmp_path):
+                        os.unlink(tmp_path)
+                    raise
+            finally:
+                fcntl.flock(lock_file, fcntl.LOCK_UN)
+
+    def _store_value(self, username: str, value: Any) -> bool:
+        try:
+            self._update_prefs(lambda prefs: prefs.__setitem__(username, value))
+            return True
+        except Exception as e:
+            logging.warning("Failed to store biometric state for %s: %s", username, str(e))
+            BiometricErrorHandler.create_storage_error("store biometric state", "macOS", e)
             return False
 
     def get_credential_id(self, username: str) -> Optional[str]:
@@ -87,12 +140,7 @@ class MacOSStorageHandler(StorageHandler):
                 prefs = plistlib.load(f)
             
             value = prefs.get(username)
-            
-            if value:
-                if isinstance(value, str):
-                    return value
-            
-            return None
+            return value if isinstance(value, str) and value else None
         except Exception as e:
             logging.warning("Failed to retrieve credential ID for %s: %s", username, str(e))
             BiometricErrorHandler.create_storage_error("get credential ID", "macOS", e)
@@ -101,25 +149,10 @@ class MacOSStorageHandler(StorageHandler):
     def delete_credential_id(self, username: str) -> bool:
         """Delete stored credential ID for user from macOS preferences"""
         try:
-            import plistlib
             if not os.path.exists(self.prefs_path):
-                return True 
-            
-            with open(self.prefs_path, 'rb') as f:
-                prefs = plistlib.load(f)
-            
-            if username not in prefs:
                 return True
-                
-            del prefs[username]
-            
-            with open(self.prefs_path, 'wb') as f:
-                plistlib.dump(prefs, f)
-            
-            with open(self.prefs_path, 'rb') as f:
-                verification_prefs = plistlib.load(f)
-            
-            return username not in verification_prefs
+            self._update_prefs(lambda prefs: prefs.pop(username, None))
+            return True
         except Exception as e:
             logging.warning("Failed to delete credential ID for %s: %s", username, str(e))
             BiometricErrorHandler.create_storage_error("delete credential ID", "macOS", e)
@@ -136,10 +169,23 @@ class MacOSHandler(BasePlatformHandler):
         return MacOSStorageHandler()
 
     def _get_platform_name(self) -> str:
-        return "Touch ID"
+        return "Passkey"
 
     def detect_capabilities(self) -> Tuple[bool, str]:
-        """Detect Touch ID availability on macOS"""
+        """Detect Touch ID or an attached USB FIDO2 security key."""
+        if platform.system() != PLATFORM_DARWIN:
+            return False, "Not running on macOS"
+
+        try:
+            with get_security_key_devices() as devices:
+                if devices:
+                    return True, "USB FIDO2 security key is available"
+        except Exception as e:
+            logging.debug("Security key detection failed: %s", e)
+        return self.detect_touch_id_capabilities()
+
+    def detect_touch_id_capabilities(self) -> Tuple[bool, str]:
+        """Detect Touch ID availability on macOS."""
         if platform.system() != PLATFORM_DARWIN:
             return False, "Not running on macOS"
 
@@ -215,11 +261,12 @@ class MacOSHandler(BasePlatformHandler):
         return False
 
     def create_webauthn_client(self, data_collector):
-        """Create macOS Touch ID WebAuthn client"""
+        """Create a client that can use Touch ID or a roaming FIDO2 key."""
         try:
-            return MacOSTouchIDWebAuthnClient(data_collector, self.keychain_manager)
+            return MacOSPasskeyWebAuthnClient(
+                data_collector, self.keychain_manager, self.detect_touch_id_capabilities)
         except ImportError:
-            raise Exception('macOS Touch ID client dependencies not available')
+            raise Exception('macOS passkey client dependencies not available')
 
     def handle_credential_creation(self, creation_options: Dict[str, Any]) -> Dict[str, Any]:
         """Handle macOS-specific credential creation"""
@@ -227,18 +274,8 @@ class MacOSHandler(BasePlatformHandler):
         if not rp_id:
             raise Exception("No RP ID found in creation options - server configuration error")
             
-        # Check for existing credentials before processing
-        if 'excludeCredentials' in creation_options and creation_options['excludeCredentials']:
-            for excluded_cred in creation_options['excludeCredentials']:
-                cred_id = excluded_cred.get('id')
-                if isinstance(cred_id, str):
-                    cred_id_b64 = cred_id
-                else:
-                    cred_id_b64 = utils.base64_url_encode(cred_id)
-                
-                if self.keychain_manager.credential_exists(cred_id_b64, rp_id, DEFAULT_BIOMETRIC_TIMEOUT):
-                    raise Exception(ERROR_MESSAGES['credential_exists'])
-
+        # Let the selected authenticator enforce excludeCredentials. A local
+        # Touch ID credential must not block registration on a separate key.
         return self._prepare_credential_creation_options(creation_options)
 
     def handle_authentication_options(self, pk_options: Dict[str, Any]) -> Dict[str, Any]:
