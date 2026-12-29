@@ -136,12 +136,21 @@ class ParseError(Exception):
 class ArgparseCommand(ICliCommand, abc.ABC):
     def __init__(self, parser: argparse.ArgumentParser):
         super().__init__()
+        ArgparseCommand._patch_parser(parser)
+        self._parser = parser
+        self.extra_parameters = ''
+
+    @staticmethod
+    def _patch_parser(parser: argparse.ArgumentParser) -> None:
+        """Replace exit/error on the parser and all nested subparsers so argparse never calls sys.exit."""
         if parser.exit != ArgparseCommand.suppress_exit:
             setattr(parser, 'exit', ArgparseCommand.suppress_exit)
         if parser.error != ArgparseCommand.raise_parse_exception:
             setattr(parser, 'error', ArgparseCommand.raise_parse_exception)
-        self._parser = parser
-        self.extra_parameters = ''
+        for action in parser._actions:
+            if isinstance(action, argparse._SubParsersAction):
+                for sub_parser in set(action.choices.values()):
+                    ArgparseCommand._patch_parser(sub_parser)
 
     @abc.abstractmethod
     def execute(self, context: KeeperParams, **kwargs):
