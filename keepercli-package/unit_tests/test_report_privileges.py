@@ -42,3 +42,12 @@ def test_report_privilege_needs_only_run_reports():
     context, patcher = _context([RUN_REPORTS])
     with patcher:
         base.require_report_privilege(context)
+
+
+def test_compliance_command_needs_only_run_compliance_reports():
+    context, patcher = _context([RUN_COMPLIANCE])
+    with patcher:
+        base.require_compliance_only_privilege(context)
+    context, patcher = _context([RUN_REPORTS])
+    with patcher, pytest.raises(base.CommandError, match='RUN_COMPLIANCE_REPORTS'):
+        base.require_compliance_only_privilege(context)

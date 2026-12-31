@@ -65,6 +65,11 @@ def require_report_privilege(context: KeeperParams) -> None:
     _require_privilege(context, enterprise_types.RolePrivilege.RunSecurityReports)
 
 
+def require_compliance_only_privilege(context: KeeperParams) -> None:
+    """Require only RUN_COMPLIANCE_REPORTS (the `compliance` command family)."""
+    _require_privilege(context, enterprise_types.RolePrivilege.RunComplianceReports)
+
+
 def require_compliance_report_privilege(context: KeeperParams) -> None:
     """Require both RUN_REPORTS and RUN_COMPLIANCE_REPORTS for compliance-data reports.
 

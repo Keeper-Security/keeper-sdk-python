@@ -273,7 +273,6 @@ class AuditAlertList(base.ArgparseCommand, AuditSettingMixin):
 
     def execute(self, context: KeeperParams, **kwargs) -> Any:
         base.require_login(context)
-        base.require_report_privilege(context)
         alerts = self.load_settings(context.auth, kwargs.get('reload') or False)
         if not isinstance(alerts, dict):
             raise base.CommandError('No alerts found')
@@ -328,7 +327,6 @@ class AuditAlertView(base.ArgparseCommand, AuditSettingMixin):
 
     def execute(self, context: KeeperParams, **kwargs) -> None:
         base.require_login(context)
-        base.require_report_privilege(context)
 
         show_recipient = True
         show_filter = True

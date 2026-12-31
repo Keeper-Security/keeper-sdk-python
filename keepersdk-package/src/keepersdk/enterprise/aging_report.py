@@ -10,7 +10,7 @@ from typing import Optional, List, Dict, Any, Iterable, Tuple
 
 from ..authentication import keeper_auth
 from ..proto import enterprise_pb2
-from .. import crypto, errors, utils
+from .. import crypto, utils
 from . import enterprise_types
 from ..vault import vault_online
 
@@ -186,10 +186,6 @@ class AgingReportGenerator:
                     audit_filter['created']['max'] = last_ts + 1
                 else:
                     audit_filter['created'] = {'min': last_ts}
-            except errors.KeeperApiError:
-                # e.g. "filter: no rows to be returned" - surface it like Commander
-                # instead of silently producing a report from partial data.
-                raise
             except Exception as e:
                 logger.debug(f'Error fetching audit events: {e}')
                 break
@@ -270,12 +266,6 @@ class AgingReportGenerator:
                 if has_more:
                     continuation_token = rs.continuationToken
                     
-            except errors.KeeperApiError as e:
-                if e.result_code == 'access_denied' or 'access_denied' in str(e):
-                    raise errors.AccessDeniedError() from e
-                logger.warning(f'Error fetching compliance data: {e}')
-                logger.debug(traceback.format_exc())
-                break
             except Exception as e:
                 logger.warning(f'Error fetching compliance data: {e}')
                 logger.debug(traceback.format_exc())
