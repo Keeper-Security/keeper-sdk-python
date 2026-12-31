@@ -528,6 +528,10 @@ def _record_accessor_from_storage(ra: Any) -> Dict[str, Any]:
         'can_change_ownership': ra.can_change_ownership,
         'can_delete': ra.can_delete,
         'can_edit': ra.can_edit,
+        'can_view': ra.can_view,
+        'can_view_title': ra.can_view_title,
+        'can_list_access': ra.can_list_access,
+        'denied_access': ra.denied_access,
     }
 
 
@@ -630,19 +634,36 @@ def require_nsf_record_permission(
     """Raise ValueError when the current user lacks *permission_key* on a record."""
     accessors = collect_nsf_record_accessors(vault, record_uid)
     if not accessors:
-        raise ValueError("No accessors data found for record {record_uid}")
+        raise ValueError(f"No accessors data found for record {record_uid}")
 
     account_uid_b64 = _current_user_account_uid_b64(vault)
-    for accessor in accessors:
-        if not is_current_user_nsf_accessor(accessor, vault, account_uid_b64):
-            continue
-        if accessor.get('owner'):
-            return
-        if _record_permission_value(accessor, permission_key):
-            return
-        raise ValueError(error_message)
 
-    raise ValueError(error_message)
+    def evaluate(rows: List[Dict[str, Any]]) -> Optional[bool]:
+        """True/False when a row for the current user decides it; None if the user is absent."""
+        decision: Optional[bool] = None
+        for accessor in rows:
+            if not is_current_user_nsf_accessor(accessor, vault, account_uid_b64):
+                continue
+            if accessor.get('denied_access'):
+                return False
+            if accessor.get('owner') or _record_permission_value(accessor, permission_key):
+                decision = True
+            elif decision is None:
+                decision = False
+        return decision
+
+    decision = evaluate(accessors)
+    if decision is None:
+        # The sync cache may hold only some accessor rows (e.g. direct ones). A shared
+        # user can hold the permission through inheritance, so ask the server.
+        from .nsf_management import get_nsf_record_accesses
+        try:
+            info = get_nsf_record_accesses(vault, [record_uid], show_inherited=True, show_denied=True)
+            decision = evaluate(info.get('record_accesses', []))
+        except Exception:
+            decision = None
+    if not decision:
+        raise ValueError(error_message)
 
 
 def require_nsf_record_share_permission(vault: VaultOnline, record_uid: str) -> None:

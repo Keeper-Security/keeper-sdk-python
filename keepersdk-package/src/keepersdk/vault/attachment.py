@@ -58,7 +58,7 @@ class AttachmentDownloadRequest:
             self.download_to_stream(file_stream)
 
 
-def _load_nsf_record(vault: vault_online.VaultOnline, record_uid: str):
+def load_nsf_record(vault: vault_online.VaultOnline, record_uid: str):
     """Build a record object from the decrypted NSF view.
 
     NSF records are intentionally not inserted into ``vault_data``.  This
@@ -86,6 +86,10 @@ def _load_nsf_record(vault: vault_online.VaultOnline, record_uid: str):
     return record
 
 
+# Keep the private spelling for existing internal callers.
+_load_nsf_record = load_nsf_record
+
+
 def _prepare_nsf_attachment_download(
         vault: vault_online.VaultOnline,
         record_uid: str,
@@ -94,6 +98,14 @@ def _prepare_nsf_attachment_download(
     if record is None:
         utils.get_logger().warning('NSF record UID "%s" not found or has no decrypted key.', record_uid)
         return
+
+    # The server remains authoritative, but checking the effective NSF
+    # permission here gives shared users a clear error before requesting file
+    # URLs and avoids using stale locally cached access to download a file.
+    from . import nsf_common
+    if isinstance(record, TypedRecord):
+        nsf_common.require_nsf_record_permission(
+            vault, record_uid, 'can_view', 'You do not have permission to view this record.')
 
     file_uids: List[str] = []
     if isinstance(record, FileRecord):
@@ -282,6 +294,15 @@ class FileUploadTask(UploadTask):
 def upload_attachments(vault: vault_online.VaultOnline,
                        record: Union[PasswordRecord, TypedRecord],
                        attachments: Sequence[UploadTask]) -> None:
+    if record.record_uid:
+        from . import nsf_management, nsf_common
+        if nsf_management.is_nsf_record(vault, record.record_uid):
+            # Check before any server-side upload records are created, for every
+            # record type. The save path checks again so callers that mutate
+            # records directly receive the same protection.
+            nsf_common.require_nsf_record_permission(
+                vault, record.record_uid, 'can_edit',
+                'You do not have permission to edit this record.')
     cryptor = crypto.StreamCrypter()
     if isinstance(record, PasswordRecord):
         cryptor.is_gcm = False
