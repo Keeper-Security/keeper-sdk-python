@@ -245,6 +245,8 @@ def loop(keeper_config: KeeperConfig, commands: base.CliCommands) -> int:
             break
         except KeyboardInterrupt:
             pass
+        except errors.AccessDeniedError as e:
+            logger.warning(e.message)
         except errors.KeeperApiError as e:
             logger.debug(e, exc_info=True)
             if e.result_code == 'session_token_expired':

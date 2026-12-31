@@ -98,7 +98,7 @@ class EnterpriseAuditReport(base.ArgparseCommand):
     
     def execute(self, context: KeeperParams, **kwargs) -> Any:
         base.require_login(context)
-        base.require_enterprise_admin(context)
+        base.require_report_privilege(context)
 
         auth = context.auth
         enterprise_data = context.enterprise_data

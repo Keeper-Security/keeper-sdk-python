@@ -7,6 +7,7 @@ import sys
 from typing import Optional, Any, Dict, Iterable, Tuple, Set, List
 
 from keepersdk import errors
+from keepersdk.enterprise import enterprise_types, role_privilege_check
 
 from ..helpers import report_utils
 from ..params import KeeperParams
@@ -48,6 +49,36 @@ def require_enterprise_admin(context: KeeperParams):
     """Check if the user has enterprise admin privileges. Raises CommandError if not."""
     if context.enterprise_data is None:
         raise CommandError('This command requires enterprise admin privileges. Please login with an admin account.')
+
+
+def _require_privilege(context: KeeperParams, privilege: enterprise_types.RolePrivilege) -> None:
+    require_enterprise_admin(context)
+    username = context.auth.auth_context.username
+    if not role_privilege_check.has_role_privilege(context.enterprise_data, username, privilege):
+        raise CommandError(
+            f'This command requires the {privilege.value} privilege. '
+            'Ask an enterprise administrator to grant it.')
+
+
+def require_report_privilege(context: KeeperParams) -> None:
+    """Require the RUN_REPORTS privilege before running reports."""
+    _require_privilege(context, enterprise_types.RolePrivilege.RunSecurityReports)
+
+
+def require_compliance_only_privilege(context: KeeperParams) -> None:
+    """Require only RUN_COMPLIANCE_REPORTS (the `compliance` command family)."""
+    _require_privilege(context, enterprise_types.RolePrivilege.RunComplianceReports)
+
+
+def require_compliance_report_privilege(context: KeeperParams) -> None:
+    """Require both RUN_REPORTS and RUN_COMPLIANCE_REPORTS for compliance-data reports.
+
+    These reports (compliance, aging-report, external-shares-report) need the
+    reporting privilege to run and the compliance privilege to read the data, so
+    holding only one of them is not enough. RUN_REPORTS is checked first.
+    """
+    _require_privilege(context, enterprise_types.RolePrivilege.RunSecurityReports)
+    _require_privilege(context, enterprise_types.RolePrivilege.RunComplianceReports)
 
 
 class ICliCommand(abc.ABC):
